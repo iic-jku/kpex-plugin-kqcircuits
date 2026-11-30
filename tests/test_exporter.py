@@ -22,15 +22,21 @@
 # --------------------------------------------------------------------------------
 #
 
-"""The unfinished adapter must be discoverable without claiming export success."""
+"""Exporter contract: discovery, written files, options, capabilities and the CLI."""
 
 from __future__ import annotations
 
+import ast
 from importlib import metadata
+import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 from types import MappingProxyType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
+import klayout.db as kdb
 import pytest
 
 if TYPE_CHECKING:
@@ -41,6 +47,34 @@ from kpex import pex25d
 from kpex.plugin_api.v1 import ExportError, SceneCapability
 from kpex_protobuf.kpex.pex25d import pex25d_capabilities_pb2
 from klayout_pex_plugins.kqcircuits import KQCircuitsSceneExporter, create_exporter
+
+
+def script_constants(script_path: Path) -> Dict[str, Any]:
+    """The literal module-level constants of a generated script, read without importing KQCircuits."""
+    constants = {}
+    for node in ast.parse(script_path.read_text(encoding='utf-8')).body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                constants[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                pass
+    return constants
+
+
+def mesh_size_entries(script_path: Path) -> Dict[str, str]:
+    """``MESH_SIZE`` of a generated script, with the source text of each value."""
+    for node in ast.parse(script_path.read_text(encoding='utf-8')).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) \
+                and node.targets[0].id == 'MESH_SIZE':
+            return {ast.literal_eval(key): ast.unparse(value) for key, value in zip(node.value.keys, node.value.values)}
+    raise AssertionError('MESH_SIZE missing')
+
+
+TWO_NETS_SIDEWALLS = [
+    'met1_signal_1&lint_1', 'met1_signal_1&lint_2', 'via1_signal_1&lint_3', 'via1_signal_1&cap_3',
+    'via1_signal_1&ild_2', 'met2_signal_1&air_1', 'met1_signal_2&lint_1', 'met1_signal_2&lint_2',
+    'met2_signal_3&air_1',
+]
 
 
 def test_registered_factory_is_loadable():
@@ -63,37 +97,192 @@ def test_kpex_registry_loads_fresh_exporters(selector: str):
     assert registry.load(selector) is not first
 
 
-@pytest.mark.parametrize('prefix', ['', 'cell_'])
-def test_export_reports_unimplemented_without_side_effects(scene: PEX25DScene,
-                                                          export_destination: Path,
-                                                          prefix: str):
-    # Immutable options catch accidental mutation by an adapter.
+@pytest.mark.parametrize('prefix, expected_prefix', [('', 'KQCircuits_'), ('cell_', 'cell_')])
+def test_export_writes_script_geometry_and_excitations(scene: PEX25DScene, tmp_path: Path,
+                                                       prefix: str, expected_prefix: str):
     before_scene = scene.SerializeToString(deterministic=True)
-    options = MappingProxyType({})
+    options = MappingProxyType({'solution': MappingProxyType({'p_element_order': 2})})
+    destination = tmp_path / 'new dir'
 
-    with pytest.raises(NotImplementedError, match='KQCircuits export is not implemented yet'):
-        pex25d.export(scene, target='kqcircuits', output_dir_path=str(export_destination),
-                      prefix=prefix, options=options)
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(destination),
+                          prefix=prefix, options=options)
 
     assert scene.SerializeToString(deterministic=True) == before_scene
-    assert dict(options) == {}
+    assert dict(options['solution']) == {'p_element_order': 2}
+    assert [Path(p).name for p in paths] == [f'{expected_prefix}sim.py', f'{expected_prefix}geometry.gds',
+                                             f'{expected_prefix}excitations.json']
+    assert sorted(p.name for p in destination.iterdir()) == sorted(Path(p).name for p in paths)
+    script = Path(paths[0])
+    compile(script.read_text(encoding='utf-8'), str(script), 'exec')
+
+    constants = script_constants(script)
+    assert constants['NAME'] == 'two_nets'
+    assert constants['DBU'] == 0.001
+    assert constants['SOLUTION'] == {'p_element_order': 2}
+    assert constants['WORKFLOW'] == {'run_klayout_gui': False}
+    assert constants['EXCITATIONS'] == {0: 'subs', 1: 'neta', 2: 'netb', 3: 'F'}
+    assert constants['MATERIALS'] == {'fox': {'permittivity': 3.9}, 'lint': {'permittivity': 7.3},
+                                      'cap': {'permittivity': 5.0}, 'ild': {'permittivity': 4.1},
+                                      'air': {'permittivity': 1.0}}
+    assert f"HERE / '{expected_prefix}geometry.gds'" in script.read_text(encoding='utf-8')
+    # The domain is 7 x 6 µm, so s = 26 µm / 100
+    assert constants['SIDE_MESH_SIZE'] == [0.26, 0.26, 0.5]
+    assert mesh_size_entries(script) == {key: 'SIDE_MESH_SIZE' for key in TWO_NETS_SIDEWALLS}
+    assert list(mesh_size_entries(script)) == TWO_NETS_SIDEWALLS
+    assert '(26.0 µm)' in script.read_text(encoding='utf-8')
+
+    excitations = json.loads(Path(paths[2]).read_text(encoding='utf-8'))
+    assert excitations == {
+        'schema_version': 1,
+        'simulation': 'two_nets',
+        'excitations': [
+            {'excitation': 0, 'kind': 'net', 'name': 'subs', 'solver_name': 'subs'},
+            {'excitation': 1, 'kind': 'net', 'name': 'neta', 'solver_name': 'neta'},
+            {'excitation': 2, 'kind': 'net', 'name': 'netb', 'solver_name': 'netb'},
+            {'excitation': 3, 'kind': 'floating-body', 'name': 'F', 'solver_name': 'F'},
+        ]}
 
 
-def test_cli_lists_the_installed_plugin(run_python: RunPython):
-    result = run_python(['-m', 'kpex.pex25d', 'exporters'])
-    assert result.returncode == 0, result.stderr
-    assert 'kpex-plugin-kqcircuits:kqcircuits' in result.stdout
+def test_gds_layers_match_the_layer_table(scene: PEX25DScene, tmp_path: Path):
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path))
+    layers = script_constants(Path(paths[0]))['LAYERS']
+    layout = kdb.Layout()
+    layout.read(paths[1])
+    assert layout.dbu == pytest.approx(0.001)
+    (cell,) = layout.top_cells()
+    assert {(info.layer, info.datatype) for info in layout.layer_infos()} == {row[0] for row in layers}
+    assert len({row[1] for row in layers}) == len(layers)
+
+    def region(name: str) -> kdb.Region:
+        (gds_layer,) = [row[0] for row in layers if row[1] == name]
+        return kdb.Region(cell.begin_shapes_rec(layout.layer(*gds_layer))).merged()
+
+    # Hand-placed conductors of two_nets.pex25d, in grid units
+    assert (region('met1_signal_1') ^ kdb.Region(kdb.Box(0, 0, 1000, 500))).is_empty()
+    assert (region('via1_signal_1') ^ kdb.Region(kdb.Box(200, 100, 400, 300))).is_empty()
+    assert (region('met2_signal_3') ^ kdb.Region(kdb.Box(2000, 1500, 3000, 2000))).is_empty()
+    assert (region('subs_ground') ^ kdb.Region(kdb.Box(-2000, -2000, 5000, 4000))).is_empty()
+    rows = {row[1]: row[2:] for row in layers}
+    assert rows['subs_ground'] == (-0.4, 0.0, 'pec', 0)
+    assert rows['met1_signal_2'] == (1.0, 1.4, 'pec', 2)
+    assert rows['via1_signal_1'] == (1.4, 2.0, 'pec', 1)
+    assert rows['fox'] == (0.0, 1.0, 'fox', None)
 
 
-def test_cli_reports_not_implemented(scene_path: Path, export_destination: Path, run_python: RunPython):
+def test_cli_exports(scene_path: Path, tmp_path: Path, run_python: RunPython):
+    destination = tmp_path / 'out'
     result = run_python([
-        '-m', 'kpex.pex25d', 'export', str(scene_path),
+        '-m', 'kpex.pex25d', 'export', str(scene_path), '--to', 'kqcircuits',
+        '--out-dir', str(destination), '--option', 'solution={"mesh_size": {"global_max": 0.5}}',
+    ])
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert 'Traceback' not in output
+    constants = script_constants(destination / 'KQCircuits_sim.py')
+    assert constants['SOLUTION'] == {'mesh_size': {'global_max': 0.5}}
+
+
+@pytest.mark.parametrize('flags, field', [
+    pytest.param([], (-8000, -8000, 11000, 10000), id='default'),
+    pytest.param(['--field-margin', '1'], (-1000, -1000, 4000, 3000), id='field-margin-flag'),
+    pytest.param(['--option', 'field_margin_um=0'], (0, 0, 3000, 2000), id='option'),
+])
+def test_cli_exports_a_scene_without_domain(scene_path: Path, tmp_path: Path, run_python: RunPython,
+                                           flags: List[str], field: Tuple[int, int, int, int]):
+    # The conductors of two_nets.pex25d span x 0..3000 and y 0..2000 grid units
+    unbounded = tmp_path / 'unbounded.pex25d'
+    unbounded.write_text(''.join(line for line in scene_path.read_text(encoding='utf-8').splitlines(True)
+                                 if not line.startswith('DOMAIN_MARGIN')), encoding='utf-8')
+    destination = tmp_path / 'out'
+    result = run_python(['-m', 'kpex.pex25d', 'export', str(unbounded), '--to', 'kqcircuits',
+                         '--out-dir', str(destination), *flags])
+    assert result.returncode == 0, result.stdout + result.stderr
+    layout = kdb.Layout()
+    layout.read(str(destination / 'KQCircuits_geometry.gds'))
+    (cell,) = layout.top_cells()
+    assert cell.bbox() == kdb.Box(*field)
+
+
+@pytest.mark.parametrize('options, message', [
+    pytest.param({'mesh': {}}, 'Unknown options for .kqcircuits.: mesh', id='unknown-option'),
+    pytest.param({'solution': 3}, "'solution' must be a mapping", id='not-a-mapping'),
+    pytest.param({'workflow': {'run elmer': False}}, 'Python identifiers', id='key-not-identifier'),
+    pytest.param({'solution': {'percent_error': float('nan')}}, 'must be finite', id='nan'),
+    pytest.param({'solution': {'mesh_size': {1: 2.0}}}, 'keys must be strings', id='non-string-key'),
+    pytest.param({'solution': {'mesh_size': object()}}, 'must be a number', id='not-a-literal'),
+    pytest.param({'solution': {'mesh_size': 0.1}}, 'mesh_size must be a mapping', id='mesh-size-not-a-mapping'),
+    pytest.param({'field_margin_um': -0.001}, 'non-negative', id='negative-field-margin'),
+    pytest.param({'field_margin_um': float('inf')}, 'finite', id='infinite-field-margin'),
+    pytest.param({'field_margin_um': '8'}, 'must be a number', id='field-margin-text'),
+    pytest.param({'field_margin_um': True}, 'must be a number', id='field-margin-bool'),
+])
+def test_invalid_options_are_rejected_without_side_effects(scene: PEX25DScene, export_destination: Path,
+                                                           options: Dict[str, Any], message: str):
+    before_scene = scene.SerializeToString(deterministic=True)
+    with pytest.raises(ExportError, match=message):
+        pex25d.export(scene, target='kqcircuits', output_dir_path=str(export_destination), options=options)
+    assert scene.SerializeToString(deterministic=True) == before_scene
+
+
+def test_scene_without_ground_plane_is_rejected_without_side_effects(scene: PEX25DScene,
+                                                                     export_destination: Path):
+    scene.ClearField('ground_plane')
+    with pytest.raises(ExportError, match='no ground plane'):
+        KQCircuitsSceneExporter().export(scene, output_dir_path=str(export_destination))
+
+
+def test_supported_capabilities():
+    assert KQCircuitsSceneExporter.supported_capabilities() == frozenset({
+        SceneCapability.GROUND_CUTOUTS, SceneCapability.ELECTRICAL_IDENTITY})
+
+
+def test_capacitance_accounting_is_rejected_without_side_effects(
+        scene: PEX25DScene, export_destination: Path, tmp_path: Path, run_python: RunPython):
+    # The scene is physically valid; rejection must name the missing semantics.
+    scene.required_capabilities.append(pex25d_capabilities_pb2.REQUIRED_CAPABILITY_CAPACITANCE_ACCOUNTING)
+    scene.capacitance_accounting.excluded_substrate_nets.append('neta')
+    report = pex25d.validate(scene)
+    assert report.num_errors == 0, report.diagnostics
+    before_scene = scene.SerializeToString(deterministic=True)
+    options = MappingProxyType({})
+    with pytest.raises(ExportError, match='does not support required scene capabilities') as error:
+        pex25d.export(scene, target='kqcircuits', output_dir_path=str(export_destination), options=options)
+    assert SceneCapability.CAPACITANCE_ACCOUNTING.value in str(error.value)
+    assert scene.SerializeToString(deterministic=True) == before_scene
+
+    artifact = tmp_path / 'input.pex25d.scene.pb'
+    artifact.write_bytes(before_scene)
+    result = run_python([
+        '-m', 'kpex.pex25d', 'export', str(artifact),
         '--to', 'kqcircuits', '--out-dir', str(export_destination),
     ])
     output = result.stdout + result.stderr
-    assert result.returncode == 3, output
-    assert 'KQCircuits export is not implemented yet' in output
-    assert 'Traceback' not in output
+    assert result.returncode == 2, output
+    # Rich may insert its source-location column between wrapped message lines.
+    assert 'required scene capabilities:' in output, output
+    assert SceneCapability.CAPACITANCE_ACCOUNTING.value in output, output
+    assert 'Traceback' not in output, output
+    assert artifact.read_bytes() == before_scene
+
+
+def test_electrical_identity_names_the_ground_net_and_floating_collisions(scene: PEX25DScene, tmp_path: Path):
+    # Conductor B joins the ground net, and conductor A's net collides with floating conductor F.
+    scene.ground_plane.net = 'VSS'
+    next(c for c in scene.conductors if c.name == 'B').net = 'VSS'
+    next(c for c in scene.conductors if c.name == 'A').net = 'F'
+    assert pex25d.validate(scene).num_errors == 0
+
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path))
+
+    excitations = json.loads(Path(paths[2]).read_text(encoding='utf-8'))['excitations']
+    assert excitations == [
+        {'excitation': 0, 'kind': 'net', 'name': 'VSS', 'solver_name': 'VSS'},
+        {'excitation': 1, 'kind': 'net', 'name': 'F', 'solver_name': 'F'},
+        {'excitation': 2, 'kind': 'floating-body', 'name': 'F', 'solver_name': 'FLOATING:F'},
+    ]
+    rows = {row[1]: row[2:] for row in script_constants(Path(paths[0]))['LAYERS']}
+    assert rows['met1_ground'] == (1.0, 1.4, 'pec', 0)
+    assert rows['met2_signal_2'] == (2.0, 2.4, 'pec', 2)
 
 
 def test_discovery_and_factory_do_not_load_optional_backends(run_python: RunPython):
@@ -139,57 +328,33 @@ assert callable(create_exporter().export)
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('required, floating_collision', [
-    pytest.param(SceneCapability.CAPACITANCE_ACCOUNTING, False, id='accounting'),
-    pytest.param(SceneCapability.GROUND_CUTOUTS, False, id='ground-cutout'),
-    pytest.param(SceneCapability.ELECTRICAL_IDENTITY, False, id='ground-reference-net'),
-    pytest.param(SceneCapability.ELECTRICAL_IDENTITY, True, id='floating-net-name-collision'),
-])
-def test_required_capabilities_are_rejected_without_side_effects(
-        scene: PEX25DScene, required: SceneCapability, floating_collision: bool,
-        export_destination: Path, tmp_path: Path, run_python: RunPython):
-    # Each scene is physically valid. Rejection must identify the missing
-    # semantics, rather than a malformed scene or a crash inside the scaffold.
-    # Electrical identity covers both a distinct ground net and a collision
-    # between a named net and an independent floating conductor.
-    match required:
-        case SceneCapability.CAPACITANCE_ACCOUNTING:
-            scene.required_capabilities.append(
-                pex25d_capabilities_pb2.REQUIRED_CAPABILITY_CAPACITANCE_ACCOUNTING)
-            scene.capacitance_accounting.excluded_substrate_nets.append('neta')
-        case SceneCapability.GROUND_CUTOUTS:
-            scene.ground_plane.net = scene.ground_plane.name
-            opening = scene.ground_plane.cutouts.add()
-            for x, y in [(-1000, -1000), (0, -1000), (0, 0), (-1000, 0)]:
-                opening.polygon.outer.points.add(x=x, y=y)
-        case SceneCapability.ELECTRICAL_IDENTITY:
-            if floating_collision:
-                next(conductor for conductor in scene.conductors if conductor.name == 'A').net = 'F'
-            else:
-                scene.ground_plane.net = 'VSS'
-        case _:
-            raise NotImplementedError(f'Capability rejection fixture for {required!r}')
+KQCIRCUITS_PYTHON = os.environ.get('KQCIRCUITS_PYTHON', '')
 
-    report = pex25d.validate(scene)
-    assert report.num_errors == 0, report.diagnostics
-    before_scene = scene.SerializeToString(deterministic=True)
-    options = MappingProxyType({})
-    with pytest.raises(ExportError, match='does not support required scene capabilities') as error:
-        pex25d.export(scene, target='kqcircuits', output_dir_path=str(export_destination), options=options)
-    assert required.value in str(error.value)
-    assert scene.SerializeToString(deterministic=True) == before_scene
-    assert dict(options) == {}
 
-    artifact = tmp_path / 'input.pex25d.scene.pb'
-    artifact.write_bytes(before_scene)
-    result = run_python([
-        '-m', 'kpex.pex25d', 'export', str(artifact),
-        '--to', 'kqcircuits', '--out-dir', str(export_destination),
-    ])
-    output = result.stdout + result.stderr
-    assert result.returncode == 2, output
-    # Rich may insert its source-location column between wrapped message lines.
-    assert 'required scene capabilities:' in output, output
-    assert required.value in output, output
-    assert 'Traceback' not in output, output
-    assert artifact.read_bytes() == before_scene
+@pytest.mark.skipif(not KQCIRCUITS_PYTHON, reason='set KQCIRCUITS_PYTHON to a Python with KQCircuits')
+def test_kqcircuits_exports_the_generated_simulation(scene: PEX25DScene, tmp_path: Path):
+    options = {'solution': {'mesh_size': {'met2_signal_1&air_1': 0.1, 'global_max': 2.0}}}
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path), options=options)
+    stale = tmp_path / 'KQCircuits_elmer' / 'two_nets.gds'
+    stale.parent.mkdir()
+    stale.write_text('stale geometry of an earlier export', encoding='utf-8')
+    result = subprocess.run([shutil.which(KQCIRCUITS_PYTHON) or KQCIRCUITS_PYTHON, paths[0]], cwd=tmp_path,
+                            capture_output=True, text=True, encoding='utf-8', timeout=300, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    exported_layout = kdb.Layout()
+    exported_layout.read(str(stale))  # a GDS again, written by this run
+    assert 'WARNING' not in result.stdout + result.stderr, result.stdout + result.stderr
+    exported = json.loads((tmp_path / 'KQCircuits_elmer' / 'two_nets.json').read_text(encoding='utf-8'))
+    rows = {row[1]: row for row in script_constants(Path(paths[0]))['LAYERS']}
+    assert set(exported['layers']) == set(rows)
+    for name, (_, _, bottom, top, material, excitation) in rows.items():
+        layer = exported['layers'][name]
+        assert layer['material'] == material
+        assert layer['z'] == pytest.approx(bottom)
+        assert layer['thickness'] == pytest.approx(top - bottom)
+        assert layer.get('excitation') == excitation
+    assert exported['material_dict'] == script_constants(Path(paths[0]))['MATERIALS']
+    # The generated sidewall refinement, with the option's entries added and taking precedence
+    mesh_size = {key: [0.26, 0.26, 0.5] for key in TWO_NETS_SIDEWALLS}
+    mesh_size.update({'met2_signal_1&air_1': 0.1, 'global_max': 2.0})
+    assert exported['mesh_size'] == mesh_size

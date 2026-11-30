@@ -1,14 +1,14 @@
 [project]
 name = "kpex-plugin-kqcircuits"
 version = "0.3.0"
-description = "Development scaffold for exporting KPEX scenes through KQCircuits to Elmer"
+description = "Export KPEX scenes as KQCircuits Elmer capacitance simulations"
 authors = [{ name = "Martin Köhler", email = "info@martinjankoehler.com" }]
 license = "GPL-3.0-or-later"
 readme = "README.md"
 requires-python = ">=3.12,<4.0"
 keywords = ["pex", "parasitic", "extraction", "klayout", "kqcircuits", "elmer"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",

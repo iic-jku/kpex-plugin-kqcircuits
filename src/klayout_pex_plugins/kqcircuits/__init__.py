@@ -22,13 +22,13 @@
 # --------------------------------------------------------------------------------
 #
 
-"""Registration for the forthcoming KQCircuits PEX25D scene exporter."""
+"""Registration for the KQCircuits PEX25D scene exporter."""
 
 from .exporter import KQCircuitsSceneExporter
 
 
 def create_exporter() -> KQCircuitsSceneExporter:
-    """Construct the exporter without importing KQCircuits or solver libraries."""
+    """Construct the exporter without importing KLayout, KQCircuits or solver libraries."""
     return KQCircuitsSceneExporter()
 
 

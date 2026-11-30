@@ -5,6 +5,6 @@
 under GPL-3.0-or-later.
 
 It contains two named nets, a floating conductor, a via, a ground plane and nested
-conformal dielectrics. It is used here to exercise KPEX parsing, resolution and
-dispatch into the unfinished exporter. Its dimensions are synthetic; it is not a
-PDK calibration reference or evidence that these geometries can already be exported.
+conformal dielectrics. Its dimensions are synthetic and small enough that the expected
+prism volumes in `tests/test_model.py` can be computed by hand. It is not a PDK
+calibration reference.

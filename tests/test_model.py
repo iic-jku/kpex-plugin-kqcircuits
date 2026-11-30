@@ -1,0 +1,226 @@
+#
+# --------------------------------------------------------------------------------
+# SPDX-FileCopyrightText: 2026 Martin Jan Köhler and Harald Pretl
+# Johannes Kepler University, Institute for Integrated Circuits.
+#
+# This file is part of kpex-plugin-kqcircuits
+# (see https://github.com/iic-jku/kpex-plugin-kqcircuits).
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program. If not, see <http://www.gnu.org/licenses/>.
+# SPDX-License-Identifier: GPL-3.0-or-later
+# --------------------------------------------------------------------------------
+#
+
+"""Prisms of the KQCircuits model against volumes computed by hand from two_nets.pex25d.
+
+All lengths are grid units (1 nm). The domain is x -2000..5000, y -2000..4000 (area 42e6) and the
+model spans z -400 (ground plane bottom) to 3400. Metal 1 holds A (1000 x 500) and B (1000 x 1000),
+so its footprint is M = 1.5e6; the via is 200 x 200. Conformal lint grows 100 beside met1
+(footprint G = 1200 x 700 + 1200 x 1200 = 2.28e6), cap another 100 (G2 = 1400 x 900 + 1400 x 1400
+= 3.22e6).
+
+Sidewall interfaces follow from the same prisms; the bounding box is the domain, 7000 x 6000.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from fractions import Fraction
+import itertools
+from typing import TYPE_CHECKING, Dict
+
+import klayout.db as kdb
+import pytest
+
+if TYPE_CHECKING:
+    from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
+
+from kpex.plugin_api.v1 import ExportError
+from kpex_protobuf.kpex.pex25d import pex25d_scene_pb2
+from klayout_pex_plugins.kqcircuits.model import (
+    Prism, SimulationModel, bounding_box_perimeter, build_model, side_contacts, touch_from_side,
+)
+
+FIELD = 7000 * 6000
+M = 500_000 + 1_000_000
+VIA = 200 * 200
+G = 1200 * 700 + 1200 * 1200
+G2 = 1400 * 900 + 1400 * 1400
+
+
+def volumes(model: SimulationModel) -> Dict[str, int]:
+    """Volume of each material, with conductors keyed by excitation."""
+    result: Dict[str, int] = defaultdict(int)
+    for prism in model.prisms:
+        key = prism.material if prism.excitation is None else f'excitation {prism.excitation}'
+        result[key] += prism.region.area() * (prism.zhigh - prism.zlow)
+    return dict(result)
+
+
+def test_prisms_fill_the_domain_without_overlap(scene: PEX25DScene):
+    model = build_model(scene)
+    assert (model.zlow, model.zhigh) == (-400, 3400)
+    assert sum(volumes(model).values()) == FIELD * 3800
+    for a, b in itertools.combinations(model.prisms, 2):
+        if min(a.zhigh, b.zhigh) > max(a.zlow, b.zlow):
+            assert (a.region & b.region).area() == 0, (a.name, b.name)
+
+
+def test_conductor_volumes(scene: PEX25DScene):
+    found = volumes(build_model(scene))
+    assert found['excitation 0'] == FIELD * 400                              # ground plane
+    assert found['excitation 1'] == 500_000 * 400 * 2 + VIA * 600            # A: met1, via1, met2
+    assert found['excitation 2'] == 1_000_000 * 400                          # B
+    assert found['excitation 3'] == 1000 * 500 * 400                         # floating F on met2
+
+
+def test_dielectric_volumes_follow_the_occupancy_rule(scene: PEX25DScene):
+    found = volumes(build_model(scene))
+    assert found['fox'] == FIELD * 1000
+    # lint: grown to z 1500 around met1 and the via stub, plus 50 on the field
+    lint = G * 500 - M * 400 - VIA * 100 + (FIELD - G) * 50
+    assert found['lint'] == lint
+    # cap: grown to z 1600 except where lint, metal and via are, plus 100 on the field minus lint's 50
+    cap = G2 * 600 - G * 500 - VIA * 100 - (G2 - G) * 50 + (FIELD - G2) * 50
+    assert found['cap'] == cap
+    # ild: the band z 1000..2000 minus the films, met1 and the via
+    assert found['ild'] == FIELD * 1000 - M * 400 - VIA * 600 - lint - cap
+    # air: z 2000..3400 minus met2 of A and F
+    assert found['air'] == FIELD * 1400 - 2 * 500_000 * 400
+    assert build_model(scene).permittivities == {'fox': 3.9, 'lint': 7.3, 'cap': 5.0, 'ild': 4.1, 'air': 1.0}
+
+
+def test_ground_cutout_opens_the_ground_plane(scene: PEX25DScene):
+    opening = scene.ground_plane.cutouts.add()
+    for x, y in [(-1000, -1000), (0, -1000), (0, 0), (-1000, 0)]:
+        opening.polygon.outer.points.add(x=x, y=y)
+    model = build_model(scene)
+    (ground,) = [p for p in model.prisms if p.excitation == 0]
+    assert ground.region.area() == FIELD - 1000 * 1000
+    found = volumes(model)
+    assert found['excitation 0'] == (FIELD - 1000 * 1000) * 400
+    # fox wraps the ground plane (resolved z -400..1000), so it fills the opening
+    assert found['fox'] == FIELD * 1000 + 1000 * 1000 * 400
+    assert sum(found.values()) == FIELD * 3800
+
+
+def test_conformal_film_on_the_ground_plane(scene: PEX25DScene):
+    # Without fox, lint as a film on the ground plane covers it 100 thick. The plane spans the
+    # field, so nothing is left for the 50 on the field.
+    fox = next(i for i, d in enumerate(scene.dielectrics) if d.name == 'fox')
+    del scene.dielectrics[fox]
+    lint = next(d for d in scene.dielectrics if d.name == 'lint')
+    lint.wraps = lint.root = scene.ground_plane.name
+    found = volumes(build_model(scene))
+    assert found['lint'] == FIELD * 100
+    assert sum(found.values()) == FIELD * 3800
+
+
+def test_conductor_outside_the_domain_is_rejected(scene: PEX25DScene):
+    scene.domain.box.upper_right.x = 2500  # cuts conductor B (x 2000..3000)
+    with pytest.raises(ExportError, match="Conductor 'B' on 'met1' extends beyond the scene domain"):
+        build_model(scene)
+
+
+def test_scene_without_domain_or_finite_geometry_is_rejected(scene: PEX25DScene):
+    scene.ClearField('domain')
+    with pytest.raises(ExportError, match='neither DOMAIN_BOX nor DOMAIN_MARGIN and has no finite geometry'):
+        build_model(scene)
+
+
+def without_domain(scene: PEX25DScene) -> PEX25DScene:
+    """The scene as resolved without DOMAIN_MARGIN: only the geometry bounds remain."""
+    scene.domain.ClearField('box')
+    scene.domain.ClearField('applied_margin')
+    scene.domain.origin = pex25d_scene_pb2.ResolvedDomain.ORIGIN_UNSPECIFIED
+    return scene
+
+
+@pytest.mark.parametrize('margin_um, field, zhigh', [
+    # The conductors span x 0..3000, y 0..2000 and z 1000..2400 (met1 to met2)
+    pytest.param(None, (-8000, -8000, 11000, 10000), 10400, id='default-8um'),
+    pytest.param(0, (0, 0, 3000, 2000), 2400, id='zero'),
+    pytest.param(1.5, (-1500, -1500, 4500, 3500), 3900, id='1.5um'),
+    pytest.param(0.0014, (-1, -1, 3001, 2001), 2401, id='rounded-to-the-grid'),
+])
+def test_field_margin_bounds_a_scene_without_domain(scene: PEX25DScene, margin_um, field, zhigh):
+    scene = without_domain(scene)
+    model = build_model(scene) if margin_um is None else build_model(scene, margin_um)
+    assert model.field == kdb.Box(*field)
+    # Z grows only upward; the bottom is the ground plane's
+    assert (model.zlow, model.zhigh) == (-400, zhigh)
+    assert sum(volumes(model).values()) == kdb.Box(*field).area() * (zhigh + 400)
+
+
+def test_field_margin_is_ignored_for_a_declared_domain(scene: PEX25DScene):
+    # two_nets.pex25d declares DOMAIN_MARGIN 2 µm
+    assert build_model(scene, 100.0).field == kdb.Box(-2000, -2000, 5000, 4000)
+
+
+def test_names_are_unique_identifiers(scene: PEX25DScene):
+    scene.background.name = 'pec'               # reserved by KQCircuits
+    next(d for d in scene.dielectrics if d.name == 'fox').name = 'met1-ground'
+    model = build_model(scene)
+    names = [p.name for p in model.prisms]
+    assert len(set(names)) == len(names)
+    assert all(name.isidentifier() for name in names)
+    assert 'pec' not in model.permittivities and 'pec_2' in model.permittivities
+    assert 'met1_ground' in model.permittivities
+
+
+SIDE_CONTACTS = [
+    # lint beside met1 in its field slab (z 1000..1050) and above it (1050..1400)
+    ('met1_signal_1', 'lint_1'), ('met1_signal_1', 'lint_2'),
+    # the via stub through lint (1400..1500), cap (1500..1600) and ild (1600..2000)
+    ('via1_signal_1', 'lint_3'), ('via1_signal_1', 'cap_3'), ('via1_signal_1', 'ild_2'),
+    ('met2_signal_1', 'air_1'),
+    ('met1_signal_2', 'lint_1'), ('met1_signal_2', 'lint_2'),
+    ('met2_signal_3', 'air_1'),
+]
+
+
+def test_side_contacts_of_two_nets(scene: PEX25DScene):
+    # Left out, as they touch only from below or above: fox under the ground plane's top face
+    # and under met1, lint_3 on met1, ild_2 under met2 and air_2 on met2.
+    model = build_model(scene)
+    assert side_contacts(model) == SIDE_CONTACTS
+
+
+def test_bounding_box_perimeter_of_two_nets(scene: PEX25DScene):
+    assert bounding_box_perimeter(build_model(scene)) == Fraction(2 * (7000 + 6000), 1000)
+
+
+def prism(name: str, box: kdb.Box, zlow: int, zhigh: int, material: str = 'ild') -> Prism:
+    return Prism(name, kdb.Region(box), zlow, zhigh, material)
+
+
+METAL = prism('m', kdb.Box(0, 0, 100, 100), 0, 10, 'pec')
+
+
+@pytest.mark.parametrize('dielectric, touches', [
+    pytest.param(prism('d', kdb.Box(100, 0, 200, 100), 0, 10), True, id='full-sidewall'),
+    pytest.param(prism('d', kdb.Box(100, 50, 200, 300), 0, 10), True, id='part-of-an-edge'),
+    pytest.param(prism('d', kdb.Box(100, 0, 200, 100), 9, 20), True, id='height-overlap-of-one'),
+    pytest.param(prism('d', kdb.Box(100, 0, 200, 100), -5, 20), True, id='taller-than-the-metal'),
+    pytest.param(Prism('d', kdb.Region(kdb.Box(-50, -50, 150, 150)) - METAL.region, 0, 10, 'ild'),
+                 True, id='surrounding'),
+    pytest.param(prism('d', kdb.Box(100, 0, 200, 100), 10, 20), False, id='edge-on-top-edge'),
+    pytest.param(prism('d', kdb.Box(0, 0, 100, 100), 10, 20), False, id='on-top'),
+    pytest.param(prism('d', kdb.Box(-50, -50, 150, 150), -10, 0), False, id='underneath'),
+    pytest.param(prism('d', kdb.Box(100, 100, 200, 200), 0, 10), False, id='corner-line'),
+    pytest.param(prism('d', kdb.Box(101, 0, 200, 100), 0, 10), False, id='gap-of-one'),
+])
+def test_touch_from_side_boundaries(dielectric: Prism, touches: bool):
+    assert touch_from_side(METAL, dielectric) is touches
+    assert touch_from_side(dielectric, METAL) is touches
