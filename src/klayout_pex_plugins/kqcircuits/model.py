@@ -77,13 +77,17 @@ class SimulationModel:
     grid: Fraction
     """Length of one grid unit in micrometres."""
     field: kdb.Box
+    geometry: kdb.Box
+    """Bounding box of the conductor geometry: every conductor but the ground plane, which spans the
+    field, and the ground cutouts. Empty if the scene has neither."""
     zlow: int
     zhigh: int
     prisms: List[Prism]
     permittivities: Dict[str, float]
     """Relative permittivity of every dielectric material, by KQCircuits material name."""
     excitations: List[Excitation]
-    """Excitation 0 is the ground net; the others follow the first appearance of their conductor."""
+    """Excitation 0 is the ground net; the others follow the first appearance of a conductor with
+    geometry. Bodies without geometry get none."""
 
     def um(self, grid_units: int) -> float:
         return float(Fraction(grid_units) * self.grid)
@@ -110,11 +114,14 @@ def side_contacts(model: SimulationModel) -> List[Tuple[str, str]]:
     return [(c.name, d.name) for c in conductors for d in dielectrics if touch_from_side(c, d)]
 
 
-def bounding_box_perimeter(model: SimulationModel) -> Fraction:
-    """Perimeter in micrometres of the bounding box of all prism polygons, as in the exported GDS."""
-    box = kdb.Box()
-    for prism in model.prisms:
-        box += prism.region.bbox()
+def geometry_perimeter(model: SimulationModel) -> Fraction:
+    """Perimeter in micrometres of the bounding box of the conductor geometry.
+
+    The ground plane spans the field, so it counts only with its cutouts; a larger field margin
+    must not coarsen the sidewall mesh. A scene with neither conductors nor cutouts has no sidewall
+    to refine and gets the field's perimeter.
+    """
+    box = model.field if model.geometry.empty() else model.geometry
     return 2 * (box.width() + box.height()) * model.grid
 
 
@@ -175,10 +182,11 @@ class _ModelBuilder:
 
         field_box, zlow, zhigh = self.domain()
         field = kdb.Region(field_box)
-        excitations = self.excitations()
-        number_of = {excitation.body: excitation.number for excitation in excitations}
-
-        conductors = self.conductors(field, field_box, zlow, zhigh, number_of)
+        conductors, excitations = self.conductors(field, zlow, zhigh)
+        geometry = kdb.Box()
+        for prism in conductors[1:]:
+            geometry += prism.region.bbox()
+        geometry += (field - conductors[0].region).bbox()  # the ground cutouts
         solids = [(p.region, p.zlow, p.zhigh) for p in conductors if p.zhigh > p.zlow]
 
         materials = _Names(RESERVED_MATERIALS)
@@ -195,8 +203,8 @@ class _ModelBuilder:
 
         prisms = list(conductors)
         prisms += self.carve(dielectric_solids, solids, zlow, zhigh)
-        return SimulationModel(grid=self.grid, field=field_box, zlow=zlow, zhigh=zhigh, prisms=prisms,
-                               permittivities=permittivities, excitations=excitations)
+        return SimulationModel(grid=self.grid, field=field_box, geometry=geometry, zlow=zlow, zhigh=zhigh,
+                               prisms=prisms, permittivities=permittivities, excitations=excitations)
 
     def domain(self) -> Tuple[kdb.Box, int, int]:
         """The lateral field and the vertical extent of the simulation box.
@@ -233,20 +241,13 @@ class _ModelBuilder:
             raise ExportError('The scene domain has no height')
         return kdb.Box(x0, y0, x1, y1), zlow, zhigh
 
-    def excitations(self) -> List[Excitation]:
-        names = solver_body_names(self.scene)
-        ground = ground_body(self.scene)
-        result = [Excitation(0, ground, names[ground])]
-        seen = {ground}
-        for conductor in self.scene.conductors:
-            body = conductor_body(conductor)
-            if body not in seen:
-                seen.add(body)
-                result.append(Excitation(len(result), body, names[body]))
-        return result
+    def conductors(self, field: kdb.Region, zlow: int, zhigh: int) -> Tuple[List[Prism], List[Excitation]]:
+        """The ground plane prism first, then one prism per layer and excitation, with the excitations.
 
-    def conductors(self, field: kdb.Region, field_box: kdb.Box, zlow: int, zhigh: int,
-                   number_of: Dict[ElectricalBody, int]) -> List[Prism]:
+        Excitation 0 is the ground net. The other bodies are numbered in the order in which their
+        first conductor geometry appears in the scene; a body without geometry has no prism and gets
+        no excitation, so the capacitance matrix has no empty row or column.
+        """
         scene = self.scene
         ground = scene.ground_plane
         retained = retained_ground_region(ground, field)
@@ -255,10 +256,13 @@ class _ModelBuilder:
         prisms = [Prism(self.layer_names.unique(f'{ground.name}_ground'), retained,
                         ground.zlow, ground.zhigh, PEC, 0)]
 
-        # One prism per layer and excitation, in the order the scene lists them
+        names = solver_body_names(scene)
+        ground_net = ground_body(scene)
+        excitations = [Excitation(0, ground_net, names[ground_net])]
+        number_of = {ground_net: 0}
         regions: Dict[Tuple[str, int], kdb.Region] = {}
         for conductor in scene.conductors:
-            number = number_of[conductor_body(conductor)]
+            body = conductor_body(conductor)
             for conductor_region in conductor.regions:
                 layer = self.layers.get(conductor_region.layer)
                 if layer is None:
@@ -270,13 +274,16 @@ class _ModelBuilder:
                 if not (region - field).is_empty() or layer.zlow < zlow or layer.zhigh > zhigh:
                     raise ExportError(f"Conductor '{conductor.name}' on '{layer.name}' extends "
                                       f"beyond the scene domain")
-                regions.setdefault((layer.name, number), kdb.Region()).insert(region)
+                if body not in number_of:
+                    number_of[body] = len(excitations)
+                    excitations.append(Excitation(len(excitations), body, names[body]))
+                regions.setdefault((layer.name, number_of[body]), kdb.Region()).insert(region)
         for (layer_name, number), region in regions.items():
             layer = self.layers[layer_name]
             suffix = 'ground' if number == 0 else f'signal_{number}'
             prisms.append(Prism(self.layer_names.unique(f'{layer_name}_{suffix}'), region.merged(),
                                 layer.zlow, layer.zhigh, PEC, number))
-        return prisms
+        return prisms, excitations
 
     def footprint(self, layer_name: str) -> kdb.Region:
         """Every conductor's geometry on one layer, unioned across nets."""

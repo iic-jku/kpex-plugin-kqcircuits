@@ -30,7 +30,8 @@ so its footprint is M = 1.5e6; the via is 200 x 200. Conformal lint grows 100 be
 (footprint G = 1200 x 700 + 1200 x 1200 = 2.28e6), cap another 100 (G2 = 1400 x 900 + 1400 x 1400
 = 3.22e6).
 
-Sidewall interfaces follow from the same prisms; the bounding box is the domain, 7000 x 6000.
+Sidewall interfaces follow from the same prisms. The conductor geometry spans x 0..3000 and
+y 0..2000, so the perimeter of its bounding box is 10 µm, whatever the domain.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from __future__ import annotations
 from collections import defaultdict
 from fractions import Fraction
 import itertools
+from pathlib import Path
 from typing import TYPE_CHECKING, Dict
 
 import klayout.db as kdb
@@ -46,10 +48,11 @@ import pytest
 if TYPE_CHECKING:
     from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 
+from kpex import pex25d
 from kpex.plugin_api.v1 import ExportError
 from kpex_protobuf.kpex.pex25d import pex25d_scene_pb2
 from klayout_pex_plugins.kqcircuits.model import (
-    Prism, SimulationModel, bounding_box_perimeter, build_model, side_contacts, touch_from_side,
+    Prism, SimulationModel, build_model, geometry_perimeter, side_contacts, touch_from_side,
 )
 
 FIELD = 7000 * 6000
@@ -133,6 +136,30 @@ def test_conductor_outside_the_domain_is_rejected(scene: PEX25DScene):
         build_model(scene)
 
 
+def test_conductor_without_geometry_gets_no_excitation(scene: PEX25DScene):
+    # B's only region is empty, so F, which follows it, becomes excitation 2 instead of 3
+    b = next(c for c in scene.conductors if c.name == 'B')
+    del b.regions[:]
+    model = build_model(scene)
+    assert [(e.number, e.solver_name) for e in model.excitations] == [(0, 'subs'), (1, 'neta'), (2, 'F')]
+    assert sorted({p.excitation for p in model.prisms if p.excitation is not None}) == [0, 1, 2]
+    found = volumes(model)
+    assert found['excitation 2'] == 1000 * 500 * 400                         # floating F on met2
+    assert 'excitation 3' not in found
+    assert sum(found.values()) == FIELD * 3800
+
+
+def test_excitations_follow_the_first_conductor_with_geometry(scene: PEX25DScene):
+    # A conductor of netb without geometry comes first; netb is numbered where B appears
+    existing = [conductor.SerializeToString() for conductor in scene.conductors]
+    del scene.conductors[:]
+    scene.conductors.add(name='B0', net='netb')
+    for data in existing:
+        scene.conductors.add().ParseFromString(data)
+    model = build_model(scene)
+    assert [e.solver_name for e in model.excitations] == ['subs', 'neta', 'netb', 'F']
+
+
 def test_scene_without_domain_or_finite_geometry_is_rejected(scene: PEX25DScene):
     scene.ClearField('domain')
     with pytest.raises(ExportError, match='neither DOMAIN_BOX nor DOMAIN_MARGIN and has no finite geometry'):
@@ -168,6 +195,37 @@ def test_field_margin_is_ignored_for_a_declared_domain(scene: PEX25DScene):
     assert build_model(scene, 100.0).field == kdb.Box(-2000, -2000, 5000, 4000)
 
 
+BOX_FIELD = 5000 * 4500
+
+
+def test_domain_box_below_the_ground_plane(scene_path: Path, tmp_path: Path):
+    # Field x -1000..4000, y -1500..3000, z -1000..3000; the ground plane spans z -400..0
+    text = scene_path.read_text(encoding='utf-8')
+    assert 'DOMAIN_MARGIN X 2.0 Y 2.0 Z 1.0' in text
+    path = tmp_path / 'domain_box.pex25d'
+    path.write_text(text.replace('DOMAIN_MARGIN X 2.0 Y 2.0 Z 1.0',
+                                 'DOMAIN_BOX LL -1.0 -1.5 -1.0 UR 4.0 3.0 3.0'), encoding='utf-8')
+    scene = pex25d.resolve(pex25d.read(str(path)))
+    assert pex25d.validate(scene).num_errors == 0
+    assert scene.domain.origin == pex25d_scene_pb2.ResolvedDomain.ORIGIN_DOMAIN_BOX
+
+    model = build_model(scene, 100.0)  # the field margin does not apply to a declared domain
+    assert model.field == kdb.Box(-1000, -1500, 4000, 3000)
+    assert (model.zlow, model.zhigh) == (-1000, 3000)
+    found = volumes(model)
+    assert sum(found.values()) == BOX_FIELD * 4000
+    assert found['excitation 0'] == BOX_FIELD * 400
+    assert found['fox'] == BOX_FIELD * 1000
+    # air below the ground plane (z -1000..-400) and above ild (2000..3000) minus met2 of A and F
+    assert found['air'] == BOX_FIELD * (600 + 1000) - 2 * 500_000 * 400
+    # The background under the ground plane only touches its bottom face, so it adds no sidewall;
+    # it is air_1, which moves the air beside met2 to air_2
+    expected = [(c, 'air_2' if d == 'air_1' else d) for c, d in SIDE_CONTACTS]
+    assert side_contacts(model) == expected
+    # The domain has no effect on the sidewall mesh size
+    assert geometry_perimeter(model) == 10
+
+
 def test_names_are_unique_identifiers(scene: PEX25DScene):
     scene.background.name = 'pec'               # reserved by KQCircuits
     next(d for d in scene.dielectrics if d.name == 'fox').name = 'met1-ground'
@@ -197,8 +255,36 @@ def test_side_contacts_of_two_nets(scene: PEX25DScene):
     assert side_contacts(model) == SIDE_CONTACTS
 
 
-def test_bounding_box_perimeter_of_two_nets(scene: PEX25DScene):
-    assert bounding_box_perimeter(build_model(scene)) == Fraction(2 * (7000 + 6000), 1000)
+def test_geometry_perimeter_of_two_nets(scene: PEX25DScene):
+    # The conductors, not the 7000 x 6000 domain
+    model = build_model(scene)
+    assert model.geometry == kdb.Box(0, 0, 3000, 2000)
+    assert geometry_perimeter(model) == Fraction(2 * (3000 + 2000), 1000)
+
+
+@pytest.mark.parametrize('margin_um', [0, 2, 8, 20])
+def test_geometry_perimeter_does_not_depend_on_the_field_margin(scene: PEX25DScene, margin_um: float):
+    # The ground plane spans the field, which grows with the margin; the conductors stay the same
+    assert geometry_perimeter(build_model(without_domain(scene), margin_um)) == 10
+
+
+def test_geometry_perimeter_includes_ground_cutouts(scene: PEX25DScene):
+    opening = scene.ground_plane.cutouts.add()
+    for x, y in [(-1000, -1000), (0, -1000), (0, 0), (-1000, 0)]:
+        opening.polygon.outer.points.add(x=x, y=y)
+    model = build_model(scene)
+    assert model.geometry == kdb.Box(-1000, -1000, 3000, 2000)
+    assert geometry_perimeter(model) == Fraction(2 * (4000 + 3000), 1000)
+
+
+def test_geometry_perimeter_without_conductor_geometry_is_the_fields(scene: PEX25DScene):
+    for conductor in scene.conductors:
+        del conductor.regions[:]
+    model = build_model(scene)
+    assert model.geometry.empty()
+    assert [e.number for e in model.excitations] == [0]
+    assert side_contacts(model) == []
+    assert geometry_perimeter(model) == Fraction(2 * (7000 + 6000), 1000)
 
 
 def prism(name: str, box: kdb.Box, zlow: int, zhigh: int, material: str = 'ild') -> Prism:

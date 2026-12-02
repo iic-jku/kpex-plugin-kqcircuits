@@ -33,6 +33,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
@@ -44,7 +45,7 @@ if TYPE_CHECKING:
     from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 
 from kpex import pex25d
-from kpex.plugin_api.v1 import ExportError, SceneCapability
+from kpex.plugin_api.v1 import ExportError, ExporterUnavailable, SceneCapability
 from kpex_protobuf.kpex.pex25d import pex25d_capabilities_pb2
 from klayout_pex_plugins.kqcircuits import KQCircuitsSceneExporter, create_exporter
 
@@ -125,11 +126,12 @@ def test_export_writes_script_geometry_and_excitations(scene: PEX25DScene, tmp_p
                                       'cap': {'permittivity': 5.0}, 'ild': {'permittivity': 4.1},
                                       'air': {'permittivity': 1.0}}
     assert f"HERE / '{expected_prefix}geometry.gds'" in script.read_text(encoding='utf-8')
-    # The domain is 7 x 6 µm, so s = 26 µm / 100
-    assert constants['SIDE_MESH_SIZE'] == [0.26, 0.26, 0.5]
+    # The conductors span 3 x 2 µm, so s = 10 µm / 100; the 7 x 6 µm domain does not count
+    assert constants['SIDE_MESH_SIZE'] == [0.1, 0.1, 0.5]
     assert mesh_size_entries(script) == {key: 'SIDE_MESH_SIZE' for key in TWO_NETS_SIDEWALLS}
     assert list(mesh_size_entries(script)) == TWO_NETS_SIDEWALLS
-    assert '(26.0 µm)' in script.read_text(encoding='utf-8')
+    assert '(10.0 µm)' in script.read_text(encoding='utf-8')
+    assert "REQUIRED_KQCIRCUITS = '4.9.20'" in script.read_text(encoding='utf-8')
 
     excitations = json.loads(Path(paths[2]).read_text(encoding='utf-8'))
     assert excitations == {
@@ -201,6 +203,8 @@ def test_cli_exports_a_scene_without_domain(scene_path: Path, tmp_path: Path, ru
     layout.read(str(destination / 'KQCircuits_geometry.gds'))
     (cell,) = layout.top_cells()
     assert cell.bbox() == kdb.Box(*field)
+    # The sidewall mesh follows the conductors, not the margin around them
+    assert script_constants(destination / 'KQCircuits_sim.py')['SIDE_MESH_SIZE'] == [0.1, 0.1, 0.5]
 
 
 @pytest.mark.parametrize('options, message', [
@@ -222,6 +226,28 @@ def test_invalid_options_are_rejected_without_side_effects(scene: PEX25DScene, e
     with pytest.raises(ExportError, match=message):
         pex25d.export(scene, target='kqcircuits', output_dir_path=str(export_destination), options=options)
     assert scene.SerializeToString(deterministic=True) == before_scene
+
+
+def test_conductor_with_empty_geometry_gets_no_excitation(scene_path: Path, tmp_path: Path):
+    # B is a box of zero width: valid, but without geometry. Row and column n of the capacitance
+    # matrix must still belong to excitation n, so F, which follows B, becomes excitation 2.
+    text = scene_path.read_text(encoding='utf-8')
+    polygon = 'POLYGON CONDUCTOR B LAYER met1 OUTER 2.0 0.0 3.0 0.0 3.0 1.0 2.0 1.0'
+    assert polygon in text
+    path = tmp_path / 'empty_b.pex25d'
+    path.write_text(text.replace(polygon, 'BOX CONDUCTOR B LAYER met1 LL 2.0 0.0 UR 2.0 1.0'), encoding='utf-8')
+    scene = pex25d.resolve(pex25d.read(str(path)))
+    assert pex25d.validate(scene).num_errors == 0
+
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path / 'out'))
+
+    constants = script_constants(Path(paths[0]))
+    assert constants['EXCITATIONS'] == {0: 'subs', 1: 'neta', 2: 'F'}
+    assert {row[5] for row in constants['LAYERS'] if row[5] is not None} == {0, 1, 2}
+    rows = {row[1]: row[2:] for row in constants['LAYERS']}
+    assert rows['met2_signal_2'] == (2.0, 2.4, 'pec', 2)
+    excitations = json.loads(Path(paths[2]).read_text(encoding='utf-8'))['excitations']
+    assert [(e['excitation'], e['name']) for e in excitations] == [(0, 'subs'), (1, 'neta'), (2, 'F')]
 
 
 def test_scene_without_ground_plane_is_rejected_without_side_effects(scene: PEX25DScene,
@@ -283,6 +309,24 @@ def test_electrical_identity_names_the_ground_net_and_floating_collisions(scene:
     rows = {row[1]: row[2:] for row in script_constants(Path(paths[0]))['LAYERS']}
     assert rows['met1_ground'] == (1.0, 1.4, 'pec', 0)
     assert rows['met2_signal_2'] == (2.0, 2.4, 'pec', 2)
+
+
+@pytest.mark.parametrize('blocked, message', [
+    pytest.param('klayout.db', "needs the KLayout Python package 'klayout'", id='klayout'),
+    pytest.param('kpex_protobuf.kpex.pex25d', "cannot import 'kpex_protobuf.kpex.pex25d'", id='protobuf'),
+    pytest.param('kpex.plugin_api.v1', "cannot import 'kpex.plugin_api.v1'", id='plugin-api'),
+])
+def test_missing_module_is_named(scene: PEX25DScene, export_destination: Path, monkeypatch: pytest.MonkeyPatch,
+                                 blocked: str, message: str):
+    # A None entry in sys.modules makes the import fail as if the module were not installed;
+    # the model is imported again, as on first use
+    for module in ('klayout_pex_plugins.kqcircuits.model', 'klayout_pex_plugins.kqcircuits.script'):
+        monkeypatch.delitem(sys.modules, module, raising=False)
+    monkeypatch.setitem(sys.modules, blocked, None)
+    with pytest.raises(ExporterUnavailable, match=message) as error:
+        KQCircuitsSceneExporter().export(scene, output_dir_path=str(export_destination))
+    if blocked != 'klayout.db':
+        assert 'KLayout' not in str(error.value)
 
 
 def test_discovery_and_factory_do_not_load_optional_backends(run_python: RunPython):
@@ -355,6 +399,6 @@ def test_kqcircuits_exports_the_generated_simulation(scene: PEX25DScene, tmp_pat
         assert layer.get('excitation') == excitation
     assert exported['material_dict'] == script_constants(Path(paths[0]))['MATERIALS']
     # The generated sidewall refinement, with the option's entries added and taking precedence
-    mesh_size = {key: [0.26, 0.26, 0.5] for key in TWO_NETS_SIDEWALLS}
+    mesh_size = {key: [0.1, 0.1, 0.5] for key in TWO_NETS_SIDEWALLS}
     mesh_size.update({'met2_signal_1&air_1': 0.1, 'global_max': 2.0})
     assert exported['mesh_size'] == mesh_size

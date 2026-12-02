@@ -108,7 +108,11 @@ class KQCircuitsSceneExporter:
 
     The script refines the mesh on every sidewall interface, where a dielectric prism touches a
     conductor prism only from the side, with ``[s, s, 0.5]`` and s = 1/100 of the perimeter of the
-    geometry's bounding box. Entries of ``solution["mesh_size"]`` add to these and take precedence.
+    bounding box of the conductor geometry: the conductors and ground cutouts, not the domain.
+    Entries of ``solution["mesh_size"]`` add to these and take precedence.
+
+    The script needs KQCircuits 4.9.20 or later, with ``GdsSimulation`` and ``ElmerWorkflow``, and
+    stops with a message on older versions.
     """
 
     name: ClassVar[str] = 'kqcircuits'
@@ -149,7 +153,12 @@ class KQCircuitsSceneExporter:
             from .model import DEFAULT_FIELD_MARGIN_UM, build_model
             from .script import write_outputs
         except ImportError as exc:
-            raise ExporterUnavailable(f"The {self.name} exporter needs KLayout: {exc}") from exc
+            # The model also imports the KPEX plugin API and protobuf modules; name what is missing
+            if (exc.name or '').split('.')[0] == 'klayout':
+                raise ExporterUnavailable(f"The {self.name} exporter needs the KLayout Python package "
+                                          f"'klayout': {exc}") from exc
+            raise ExporterUnavailable(f"The {self.name} exporter cannot import "
+                                      f"'{exc.name or 'its modules'}': {exc}") from exc
 
         model = build_model(scene, DEFAULT_FIELD_MARGIN_UM if field_margin_um is None else field_margin_um)
         source = next((entry.value for entry in scene.metadata if entry.key == 'source_cell'), '')

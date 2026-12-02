@@ -29,8 +29,20 @@ This writes three files, with the default prefix `KQCircuits_`:
 | `KQCircuits_geometry.gds` | One GDS layer per prism; the database unit is the scene grid |
 | `KQCircuits_excitations.json` | Net or floating body of each excitation |
 
-The export itself needs neither `KQCircuits` nor `Elmer`. Run the script with a Python
-that has `KQCircuits`, then the Elmer script it prints:
+### Run the script
+
+The export itself needs neither `KQCircuits` nor `Elmer`. The generated script needs
+`KQCircuits` 4.9.20 or later, the first release with `GdsSimulation` and
+`ElmerWorkflow`. Install it from [PyPI](https://pypi.org/project/kqcircuits/) or from
+source, as described in the
+[KQCircuits developer setup](https://iqm-finland.github.io/KQCircuits/developer/setup.html).
+
+4.9.20 is not released yet; PyPI and [GitHub](https://github.com/iqm-finland/KQCircuits)
+have 4.9.14. Until it is released, the script runs only with a `KQCircuits` development
+version that has both classes. On an older version it stops with a message that names
+the version it found.
+
+Run the script with a Python that has `KQCircuits`, then the Elmer script it prints:
 
 ```bash
 cd output_kqcircuits
@@ -40,8 +52,9 @@ KQCircuits_elmer/simulation.sh
 
 The capacitance matrix is in `KQCircuits_elmer/<cell>_project_results.json`.
 Row and column `n` belong to excitation `n`, as listed in `KQCircuits_excitations.json`.
-The script needs a `KQCircuits` version with `ElmerWorkflow`; it is tested with
-`KQCircuits` 4.9.19.
+
+Each run replaces `KQCircuits_elmer/`. If the old directory cannot be removed, the
+script stops with the reason.
 
 ### Geometry
 
@@ -72,7 +85,9 @@ nothing to bound and is rejected.
 
 Excitation 0 is the ground net: the ground plane and every conductor on its net.
 The other nets and `FLOATING` conductors get excitations 1, 2, … in the order in
-which their first conductor appears in the scene. The generated simulation
+which their first conductor with geometry appears in the scene. A net or floating
+conductor without geometry, for example one with only a zero-width box, gets no
+excitation, so the matrix has no empty row or column. The generated simulation
 assigns these excitations directly. It does not let `KQCircuits` derive them from
 ports and connectivity, so a net with separate pieces stays one excitation.
 
@@ -90,8 +105,12 @@ top or bottom face, an edge or a corner are not refined.
 Each interface gets a `KQCircuits` `mesh_size` entry
 `'<conductor>&<dielectric>': SIDE_MESH_SIZE`. The default `SIDE_MESH_SIZE` is
 `[s, s, 0.5]`: element size, expansion distance and slope, with `s` equal to
-1/100 of the perimeter of the geometry's bounding box in µm. This is a starting
-point. Tune `SIDE_MESH_SIZE` or single entries of `MESH_SIZE` in the script.
+1/100 of the perimeter of the bounding box of the conductor geometry in µm. The
+conductor geometry is every conductor and ground cutout, but not the ground plane
+itself, which spans the domain. So neither the domain nor `field_margin_um` changes
+`s`. A scene with neither conductors nor cutouts has no sidewall to refine and uses
+the domain's perimeter. This is a starting point. Tune `SIDE_MESH_SIZE` or single
+entries of `MESH_SIZE` in the script.
 
 ### Options
 
@@ -138,8 +157,11 @@ poetry run twine check --strict dist/*
 Tests cover registration through the real KPEX registry, lazy loading, coexistence
 with other namespace packages, written files and the CLI. Prism volumes are checked
 against values computed by hand from `testdata/two_nets.pex25d`. Failed exports
-must preserve inputs and existing files. With `KQCIRCUITS_PYTHON` set, a test runs
-the generated script and compares the simulation `KQCircuits` exports with the layer table.
+must preserve inputs and existing files. The generated script also runs against
+stand-ins for an older and a current `KQCircuits`, which checks its version message and
+the replacement of its output directory. With `KQCIRCUITS_PYTHON` set, a test runs the
+generated script with a real `KQCircuits` and compares the simulation it exports with
+the layer table.
 
 `klayout_pex_plugins` is an implicit namespace. Do not add an `__init__.py` at that
 level: it would interfere with sibling plugins. Only the `kqcircuits` child package
@@ -153,6 +175,7 @@ environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
 ## Compatibility and licence
 
 - `kpex>=0.12.0,<1`
+- Generated script: `KQCircuits>=4.9.20`, not released yet; see [Run the script](#run-the-script)
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
 

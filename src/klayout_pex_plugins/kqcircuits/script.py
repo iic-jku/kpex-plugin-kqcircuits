@@ -32,19 +32,22 @@ from typing import Any, Dict, List, Mapping
 
 import klayout.db as kdb
 
-from .model import SimulationModel, bounding_box_perimeter, side_contacts
+from .model import SimulationModel, geometry_perimeter, side_contacts
 
 SIDE_MESH_DIVISIONS = 100
-"""The default sidewall mesh size is the bounding box perimeter divided by this."""
+"""The default sidewall mesh size is the perimeter of the conductor geometry's bounding box divided by this."""
 SIDE_MESH_SLOPE = 0.5
 
 GDS_CELL = 'pex25d'
+
+REQUIRED_KQCIRCUITS = '4.9.20'
+"""The first KQCircuits release with ``GdsSimulation`` and ``ElmerWorkflow``, which the script uses."""
 
 SCRIPT_TEMPLATE = '''\
 """KQCircuits capacitance simulation of PEX25D scene {title}.
 
 Written by kpex-plugin-kqcircuits from a resolved PEX25D scene; edit the export, not this file.
-Run it with a Python that has KQCircuits installed:
+Run it with a Python that has KQCircuits {required} or later installed:
 
     python {script_name}
 
@@ -59,20 +62,45 @@ names the bodies of the capacitance matrix rows and columns.
 Mesh refinement: `MESH_SIZE` refines the mesh on every sidewall interface, where a dielectric
 touches a conductor only from the side, with KQCircuits `mesh_size` entries
 `'<conductor>&<dielectric>': [size, expansion distance, slope]` (lengths in µm). All of them use
-`SIDE_MESH_SIZE`, by default `[s, s, 0.5]` with s = 1/{divisions} of the perimeter of the bounding box of
-`{gds_name}` ({perimeter} µm). This is only a starting point: tune `SIDE_MESH_SIZE` or individual
-entries, add for example a `'global_max'`, and check that the capacitance matrix converges.
+`SIDE_MESH_SIZE`, by default `[s, s, 0.5]` with s = 1/{divisions} of the perimeter of the bounding
+box of the conductor geometry ({perimeter} µm): the conductors and ground cutouts, not the domain.
+This is only a starting point: tune `SIDE_MESH_SIZE` or individual entries, add for example a
+`'global_max'`, and check that the capacitance matrix converges.
 Entries of `SOLUTION['mesh_size']` add to `MESH_SIZE` and take precedence over it.
 """
 
+from importlib import metadata
 from pathlib import Path
 import shutil
 
-from kqcircuits.pya_resolver import pya
-from kqcircuits.simulations.export.elmer.elmer_export import export_elmer
-from kqcircuits.simulations.export.elmer.elmer_solution import ElmerCapacitanceSolution
-from kqcircuits.simulations.export.elmer.workflow import ElmerWorkflow
-from kqcircuits.simulations.gds_simulation import GdsSimulation
+REQUIRED_KQCIRCUITS = {required!r}  # the first release with GdsSimulation and ElmerWorkflow
+KQCIRCUITS_MODULES = (
+    "kqcircuits",
+    "kqcircuits.simulations.gds_simulation",
+    "kqcircuits.simulations.export.elmer.workflow",
+)
+
+try:
+    from kqcircuits.pya_resolver import pya
+    from kqcircuits.simulations.export.elmer.elmer_export import export_elmer
+    from kqcircuits.simulations.export.elmer.elmer_solution import ElmerCapacitanceSolution
+    from kqcircuits.simulations.export.elmer.workflow import ElmerWorkflow
+    from kqcircuits.simulations.gds_simulation import GdsSimulation
+except ModuleNotFoundError as exc:
+    if exc.name not in KQCIRCUITS_MODULES:
+        raise  # a dependency of KQCircuits is missing, not KQCircuits itself
+    if exc.name == "kqcircuits":
+        found = "this Python has no KQCircuits"
+    else:
+        try:
+            found = f"this Python has KQCircuits {{metadata.version('kqcircuits')}}"
+        except metadata.PackageNotFoundError:
+            found = "this Python has an older KQCircuits"
+    raise SystemExit(
+        f"{{Path(__file__).name}} needs KQCircuits {{REQUIRED_KQCIRCUITS}} or later, "
+        f"with GdsSimulation and ElmerWorkflow, but {{found}} ({{exc}}). "
+        f"See https://github.com/iic-jku/kpex-plugin-kqcircuits#run-the-script"
+    ) from exc
 
 HERE = Path(__file__).resolve().parent
 INPUT_GDS = HERE / {gds_name!r}
@@ -125,8 +153,12 @@ def main():
         small_shape_area=0.0,
     )
     solution = {{**SOLUTION, "mesh_size": {{**MESH_SIZE, **SOLUTION.get("mesh_size", {{}})}}}}
-    # Start empty: export_elmer keeps an existing GDS, which would be stale after a new export
-    shutil.rmtree(OUTPUT_PATH, ignore_errors=True)
+    # Start empty: export_elmer keeps an existing GDS, which would be stale after a new export.
+    # Only a missing directory is fine; any other failure to remove it is reported as such.
+    try:
+        shutil.rmtree(OUTPUT_PATH)
+    except FileNotFoundError:
+        pass
     OUTPUT_PATH.mkdir()
     script = export_elmer(
         [(simulation, ElmerCapacitanceSolution(**solution))],
@@ -164,7 +196,7 @@ def write_outputs(model: SimulationModel, *, output_dir: Path, prefix: str, titl
         rows.append(((number, 0), prism.name, model.um(prism.zlow), model.um(prism.zhigh),
                      prism.material, prism.excitation))
 
-    exact_perimeter = bounding_box_perimeter(model)
+    exact_perimeter = geometry_perimeter(model)
     perimeter = float(exact_perimeter)
     size = float(exact_perimeter / SIDE_MESH_DIVISIONS)  # divided exactly, so 124.4 µm gives 1.244
     contacts = side_contacts(model)
@@ -174,7 +206,7 @@ def write_outputs(model: SimulationModel, *, output_dir: Path, prefix: str, titl
     excitations: Dict[int, str] = {e.number: e.solver_name for e in model.excitations}
     materials = {material: {'permittivity': eps} for material, eps in model.permittivities.items()}
     script = SCRIPT_TEMPLATE.format(
-        title=title,
+        title=title, required=REQUIRED_KQCIRCUITS,
         script_name=script_path.name, gds_name=gds_path.name, excitations_name=excitations_path.name,
         output_name=f'{prefix}elmer', name=name, dbu=float(model.grid),
         layers='[\n' + ''.join(f'    {row!r},\n' for row in rows) + ']',
