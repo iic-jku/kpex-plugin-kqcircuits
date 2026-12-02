@@ -2,7 +2,7 @@
 
 Follow the [KPEX conventions](https://github.com/iic-jku/kpex/blob/main/AGENTS.md).
 
-- This repository prepares a `KQCircuits` exporter for partner development
+- This repository provides a `KQCircuits` exporter; partners develop it further
 - Describe incomplete capabilities explicitly; registration does not mean export works
 - Use the full copyright and GPL header of neighboring Python files, including tests
 - Keep `klayout_pex_plugins` an implicit namespace without `__init__.py`

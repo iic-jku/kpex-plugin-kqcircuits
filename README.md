@@ -1,26 +1,136 @@
 # kpex-plugin-kqcircuits
 
-Development scaffold for exporting [KPEX](https://iic-jku.github.io/kpex-website/)
-`PEX25D` scenes through [KQCircuits](https://iqm-finland.github.io/KQCircuits/)
-to `Elmer`.
+Exports [KPEX](https://iic-jku.github.io/kpex-website/) `PEX25D` scenes as
+[KQCircuits](https://iqm-finland.github.io/KQCircuits/) capacitance simulations for
+`Gmsh` and `Elmer`.
 
-**The exporter is not implemented yet.** This repository provides package discovery,
-the exporter interface, contract tests and release infrastructure for the partners
-who will implement the scene translation. Calling the exporter reports that it is
-not implemented and writes no solver files.
-
-## Intended use
-
-The planned route is:
+The route is:
 
 ```text
-resolved PEX25D scene → KQCircuits simulation inputs → Gmsh/Elmer run
+resolved PEX25D scene → KQCircuits simulation script → Gmsh/Elmer run
 ```
 
 The motivation is access to the `KQCircuits` simulation workflow, including its
 mesh-refinement controls. This is an alternative to the existing
 [`kpex-plugin-elmer`](https://github.com/iic-jku/kpex-plugin-elmer).
 It does not depend on that plugin or copy its mesher.
+
+## Export
+
+```bash
+pex25d export testdata/two_nets.pex25d --to kqcircuits --out-dir output_kqcircuits
+```
+
+This writes three files, with the default prefix `KQCircuits_`:
+
+| File | Content |
+|---|---|
+| `KQCircuits_sim.py` | Script with `PEX25DGdsSimulation`, a `GdsSimulation` subclass, and the `export_elmer` call |
+| `KQCircuits_geometry.gds` | One GDS layer per prism; the database unit is the scene grid |
+| `KQCircuits_excitations.json` | Net or floating body of each excitation |
+
+### Run the script
+
+The export itself needs neither `KQCircuits` nor `Elmer`. The generated script needs
+`KQCircuits` 4.9.20 or later, the first release with `GdsSimulation` and
+`ElmerWorkflow`. Install it from [PyPI](https://pypi.org/project/kqcircuits/) or from
+source, as described in the
+[KQCircuits developer setup](https://iqm-finland.github.io/KQCircuits/developer/setup.html).
+
+4.9.20 is not released yet; PyPI and [GitHub](https://github.com/iqm-finland/KQCircuits)
+have 4.9.14. Until it is released, the script runs only with a `KQCircuits` development
+version that has both classes. On an older version it stops with a message that names
+the version it found.
+
+Run the script with a Python that has `KQCircuits`, then the Elmer script it prints:
+
+```bash
+cd output_kqcircuits
+python KQCircuits_sim.py      # writes the Elmer simulation into KQCircuits_elmer/
+KQCircuits_elmer/simulation.sh
+```
+
+The capacitance matrix is in `KQCircuits_elmer/<cell>_project_results.json`.
+Row and column `n` belong to excitation `n`, as listed in `KQCircuits_excitations.json`.
+
+Each run replaces `KQCircuits_elmer/`. If the old directory cannot be removed, the
+script stops with the reason.
+
+### Geometry
+
+Every scene solid becomes a prism, which is a polygon region between two heights:
+
+- Ground plane, metals and vias are `pec` conductors.
+- Simple dielectrics are bands across the domain.
+- Conformal dielectrics are grown around the root of their `WRAPS` chain, plus a
+  slab on the field, as in the KPEX FasterCap model.
+- The background fills the rest of the domain.
+
+The exporter applies the PEX25D occupancy rule itself: conductors first, then the
+dielectrics in the order of the resolved scene, so the innermost film wins. The
+prisms only touch, so the `KQCircuits` overlap rule never applies.
+
+The model spans the scene domain laterally. Vertically it reaches from the lower
+of the domain bottom and the ground plane bottom to the domain top. A scene needs
+a ground plane and a background dielectric. Conductors outside the domain are
+rejected.
+
+A scene without `DOMAIN_BOX` or `DOMAIN_MARGIN` gets the `field_margin_um`
+option, 8 µm by default as for FasterCap, around its finite geometry. It is
+applied like a `DOMAIN_MARGIN`: on both sides in X and Y, and in Z only upward
+from the top of the ground plane. A scene without finite geometry then has
+nothing to bound and is rejected.
+
+### Electrical identity
+
+Excitation 0 is the ground net: the ground plane and every conductor on its net.
+The other nets and `FLOATING` conductors get excitations 1, 2, … in the order in
+which their first conductor with geometry appears in the scene. A net or floating
+conductor without geometry, for example one with only a zero-width box, gets no
+excitation, so the matrix has no empty row or column. The generated simulation
+assigns these excitations directly. It does not let `KQCircuits` derive them from
+ports and connectivity, so a net with separate pieces stays one excitation.
+
+Supported scene capabilities: `ground-cutouts` and `electrical-identity`.
+Scenes that require `capacitance-accounting` are rejected before anything is
+written. Terminals and resistance data are not used.
+
+### Mesh refinement
+
+The script refines the mesh on every sidewall interface, where a dielectric prism
+touches a conductor prism only from the side. Such a pair has overlapping height
+ranges and a common polygon edge of positive length. Pairs that meet only at a
+top or bottom face, an edge or a corner are not refined.
+
+Each interface gets a `KQCircuits` `mesh_size` entry
+`'<conductor>&<dielectric>': SIDE_MESH_SIZE`. The default `SIDE_MESH_SIZE` is
+`[s, s, 0.5]`: element size, expansion distance and slope, with `s` equal to
+1/100 of the perimeter of the bounding box of the conductor geometry in µm. The
+conductor geometry is every conductor and ground cutout, but not the ground plane
+itself, which spans the domain. So neither the domain nor `field_margin_um` changes
+`s`. A scene with neither conductors nor cutouts has no sidewall to refine and uses
+the domain's perimeter. This is a starting point. Tune `SIDE_MESH_SIZE` or single
+entries of `MESH_SIZE` in the script.
+
+### Options
+
+| Option | Content |
+|---|---|
+| `solution` | Keyword arguments of `ElmerCapacitanceSolution`, for example `mesh_size` and `p_element_order` |
+| `workflow` | Keyword arguments of `ElmerWorkflow`, over the default `{"run_klayout_gui": false}` |
+| `field_margin_um` | Margin in µm for a scene without domain, default `8`; also set by `--field-margin` |
+
+```bash
+pex25d export scene.pex25d --to kqcircuits --out-dir out \
+  --option 'solution={"mesh_size": {"global_max": 0.1}}' \
+  --option 'workflow={"elmer_n_processes": 8}'
+```
+
+The exporter checks that the values are literals. `KQCircuits` checks the names
+and values when the script runs. Entries of `solution` `mesh_size` add to the
+sidewall refinement and take precedence over it. Away from the sidewalls the mesh
+comes from `KQCircuits` and is usually far too coarse for micrometre-scale
+geometry. Set `global_max` and check that the result converges.
 
 ## Install for development
 
@@ -32,33 +142,26 @@ poetry run pex25d exporters
 ```
 
 The exporter list includes `kpex-plugin-kqcircuits:kqcircuits`.
-Discovery and factory construction work without `KQCircuits`, `Gmsh` or `Elmer`
-installed. The scaffold does not declare a `KQCircuits` dependency until an actual
-adapter has been qualified against a specific version and installation method.
-
-This command demonstrates the current implementation boundary:
-
-```bash
-poetry run pex25d export testdata/two_nets.pex25d \
-  --to kqcircuits --out-dir output_kqcircuits
-```
-
-It exits with status `3` and explains that export is not implemented. It does not
-create the output directory. Installing this package therefore does not yet provide
-capacitance extraction through `KQCircuits`.
+Discovery and factory construction import neither `KLayout` nor `KQCircuits`.
+The plugin does not declare a `KQCircuits` dependency; only the generated script needs it.
 
 ## Check changes
 
 ```bash
 poetry run pytest
+KQCIRCUITS_PYTHON=/path/to/kqc/python poetry run pytest   # also run the generated script
 poetry build
 poetry run twine check --strict dist/*
 ```
 
 Tests cover registration through the real KPEX registry, lazy loading, coexistence
-with other namespace packages, the CLI failure status and preservation of inputs
-and existing files. Numerical export and simulation tests belong with the actual
-adapter implementation.
+with other namespace packages, written files and the CLI. Prism volumes are checked
+against values computed by hand from `testdata/two_nets.pex25d`. Failed exports
+must preserve inputs and existing files. The generated script also runs against
+stand-ins for an older and a current `KQCircuits`, which checks its version message and
+the replacement of its output directory. With `KQCIRCUITS_PYTHON` set, a test runs the
+generated script with a real `KQCircuits` and compares the simulation it exports with
+the layer table.
 
 `klayout_pex_plugins` is an implicit namespace. Do not add an `__init__.py` at that
 level: it would interfere with sibling plugins. Only the `kqcircuits` child package
@@ -72,6 +175,7 @@ environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
 ## Compatibility and licence
 
 - `kpex>=0.12.0,<1`
+- Generated script: `KQCircuits>=4.9.20`, not released yet; see [Run the script](#run-the-script)
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
 
