@@ -1389,7 +1389,7 @@ scipy = ">=1.14"
 
 [package.source]
 type = "directory"
-url = "../../record-discrete-capacitance-reactions/kpex"
+url = "../kpex"
 
 [[package]]
 name = "markdown-it-py"
