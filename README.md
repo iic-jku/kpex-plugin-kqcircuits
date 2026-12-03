@@ -189,6 +189,69 @@ environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
 
+## Calibration runs
+
+The calibration backend requires `kpex 0.14.0` and `kpex-plugin-kqcircuits 0.4.0`
+(or the corresponding development sources until published). Install KQCircuits
+`4.9.20` or later and Gmsh in the Python environment used for export, and make
+`ElmerGrid` and `ElmerSolver` available on `PATH`. `KQCIRCUITS_PYTHON` can select
+a separate Python interpreter for KQCircuits.
+
+```sh
+kpex calibrate solve --manifest overlap-patterns/manifest.json \
+  --solver kqcircuits --solver-options kqcircuits-controls.pb.json \
+  --jobs 1 --threads-per-job 1 --solver-timeout-seconds 900 \
+  --out-dir overlap-kqcircuits
+kpex calibrate collect --manifest overlap-kqcircuits/manifest.json \
+  --out-dir overlap-kqcircuits-collected
+```
+
+`kqcircuits-controls.pb.json` is a complete protobuf `CalibrationControls` message:
+
+```json
+{
+  "meshSizeSidewallUm": 0.6,
+  "meshSizeMaxUm": 3.0,
+  "meshScale": 1.0,
+  "polynomialOrder": 2,
+  "outerBoundary": "ZERO_NORMAL_FLUX",
+  "linearSolverTolerance": 1e-8,
+  "linearSolverMaxIterations": 500
+}
+```
+
+- `meshScale` changes both mesh lengths together, retaining their ratio
+- Linear-tolerance refinement requires the exact same mesh and unchanged remaining controls
+- Domain-margin refinement changes the prepared scene, independently of mesh and linear tolerance
+- The initial backend uses one non-adaptive mesh per run, with polynomial orders `1`, `2` or `3`
+- The finite exterior has zero normal flux; every conductor, including the reference conductor, is excited in turn
+
+Elmer's unsymmetrized lumped coefficients are converted to a Maxwell capacitance
+matrix, preserving directed entries and signed numerical residues. The saved
+`DISCRETE_REACTION` derivation identifies charges obtained from the assembled
+finite-element equations. Those reactions can closely agree with a field-energy
+matrix without independently checking the electric-field integration at conductor
+surfaces. Collection therefore succeeds, but qualification rejects reaction-only
+evidence until independent surface-charge evidence is supplied. This backend does
+not yet produce an accepted calibration fit.
+
+The native mesh, terminal mapping, controls, executable identity and output remain
+available for offline collection. No KQCircuits, Gmsh or Elmer installation is
+needed to reread saved results. See the [Elmer Models Manual](https://ftp.csc.fi/pub/files/index/elmer/doc/ElmerModelsManual.pdf)
+for the electrostatics solver and the
+[Elmer Solver Manual](https://ftp.csc.fi/pub/files/index/elmer/doc/ElmerSolverManual.pdf)
+for constraint-mode fluxes.
+
+Run exploratory studies inside a verified hard memory limit with swap disabled.
+The CLI timeout does not impose a memory limit. Use one job and one thread, retain
+a process-tree memory guard, and keep the same guard active during mesh preparation.
+
+To regenerate the committed plugin messages:
+
+```sh
+python scripts/generate_protobuf.py --core-protos ../kpex/protos
+```
+
 ## Acknowledgements
 
 This project is funded by the JKU/SAL [IWS Lab](https://research.jku.at/de/projects/jku-lit-sal-intelligent-wireless-systems-lab-iws-lab/), a collaboration of [Johannes Kepler University](https://jku.at) and [Silicon Austria Labs](https://silicon-austria-labs.com).
