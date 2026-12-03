@@ -56,26 +56,40 @@ def _field_margin_um(options: Mapping[str, Any]) -> Optional[float]:
     return float(value)
 
 
-def _check_literal(value: Any, where: str):
-    """Accept the JSON-like values that the generated script can hold as Python literals."""
-    if value is None or isinstance(value, (bool, int, str)):
-        return
+def _plain_literal(value: Any, where: str, enclosing: FrozenSet[int] = frozenset()) -> Any:
+    """A copy of a JSON-like value whose ``repr`` is a Python literal, for the generated script.
+
+    Accepts None, bools, ints, finite floats, strings, lists, tuples and mappings with string keys,
+    including subclasses such as ``IntEnum`` members, named tuples and ``defaultdict``. Their own
+    ``repr`` is no literal, so the copy holds their built-in base values and types instead.
+    ``enclosing`` holds the containers that contain ``value``, to reject a cyclic value.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return int.__int__(value)
     if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError(f'{where} must be finite, not {value!r}')
-        return
-    if isinstance(value, (list, tuple)):
-        for i, item in enumerate(value):
-            _check_literal(item, f'{where}[{i}]')
-        return
+        number = float.__float__(value)
+        if not math.isfinite(number):
+            raise ValueError(f'{where} must be finite, not {number!r}')
+        return number
+    if isinstance(value, str):
+        return str.__str__(value)
+    if not isinstance(value, (list, tuple, Mapping)):
+        raise TypeError(f'{where} must be a number, string, bool, None, list, tuple or mapping, '
+                        f'not {type(value).__name__}')
+    if id(value) in enclosing:
+        raise ValueError(f'{where} contains itself')
+    enclosing = enclosing | {id(value)}
     if isinstance(value, Mapping):
+        plain: Dict[str, Any] = {}
         for key, item in value.items():
             if not isinstance(key, str):
                 raise TypeError(f'{where} keys must be strings, not {key!r}')
-            _check_literal(item, f'{where}[{key!r}]')
-        return
-    raise TypeError(f'{where} must be a number, string, bool, None, list or mapping, '
-                    f'not {type(value).__name__}')
+            plain[str.__str__(key)] = _plain_literal(item, f'{where}[{key!r}]', enclosing)
+        return plain
+    items = [_plain_literal(item, f'{where}[{i}]', enclosing) for i, item in enumerate(value)]
+    return items if isinstance(value, list) else tuple(items)
 
 
 def _keyword_arguments(options: Mapping[str, Any], name: str) -> Dict[str, Any]:
@@ -85,8 +99,7 @@ def _keyword_arguments(options: Mapping[str, Any], name: str) -> Dict[str, Any]:
     for key in value:
         if not isinstance(key, str) or not key.isidentifier():
             raise ValueError(f"'{name}' keys must be Python identifiers, not {key!r}")
-    _check_literal(value, f"'{name}'")
-    return dict(value)
+    return _plain_literal(value, f"'{name}'")
 
 
 class KQCircuitsSceneExporter:
