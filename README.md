@@ -175,7 +175,7 @@ environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
 
 ## Compatibility and licence
 
-- `kpex>=0.12.0,<1`
+- `kpex>=0.13.0,<1`
 - Generated script: `KQCircuits>=4.9.20`, not released yet; see [Run the script](#run-the-script)
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
