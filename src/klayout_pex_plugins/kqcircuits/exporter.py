@@ -38,7 +38,8 @@ if TYPE_CHECKING:
     from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 
 DEFAULT_WORKFLOW: Mapping[str, Any] = {'run_klayout_gui': False}
-"""Exports are often made without a display, so the script does not open KLayout unless asked."""
+"""Exports are often made without a display. KQCircuits 4.9.20 ignores the key, but later versions
+open the exported geometry in KLayout unless it is false."""
 
 OPTION_NAMES = ('field_margin_um', 'solution', 'workflow')
 
@@ -112,7 +113,8 @@ class KQCircuitsSceneExporter:
 
     - ``solution``: keyword arguments of KQCircuits ``ElmerCapacitanceSolution``, for example
       ``{"mesh_size": {"global_max": 1.0}, "p_element_order": 2}``
-    - ``workflow``: keyword arguments of KQCircuits ``ElmerWorkflow``, over ``DEFAULT_WORKFLOW``
+    - ``workflow``: the workflow dictionary of KQCircuits ``export_elmer``, over ``DEFAULT_WORKFLOW``,
+      for example ``{"elmer_n_processes": 8}``
     - ``field_margin_um``: for a scene without DOMAIN_BOX or DOMAIN_MARGIN, the margin in µm
       around its finite geometry, applied like a DOMAIN_MARGIN (default 8, as for FasterCap)
 
@@ -124,7 +126,7 @@ class KQCircuitsSceneExporter:
     bounding box of the conductor geometry: the conductors and ground cutouts, not the domain.
     Entries of ``solution["mesh_size"]`` add to these and take precedence.
 
-    The script needs KQCircuits 4.9.20 or later, with ``GdsSimulation`` and ``ElmerWorkflow``, and
+    The script needs KQCircuits 4.9.20 or later, the first release with ``GdsSimulation``, and
     stops with a message on older versions.
     """
 

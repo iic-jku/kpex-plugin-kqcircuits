@@ -430,6 +430,110 @@ assert callable(create_exporter().export)
     assert result.returncode == 0, result.stderr
 
 
+STAND_IN_GDS_SIMULATION = '''\
+class GdsSimulation:
+    """Loads the GDS, calls build and records the inserted layers."""
+
+    def __init__(self, layout, input_gds, **kwargs):
+        layout.read(input_gds)
+        self.layout, self.cell, self.layers = layout, layout.top_cells()[0], {}
+        self.build()
+
+    def insert_layer(self, name, region, bottom, top, **params):
+        self.layers[name] = dict(bottom=bottom, top=top, **params)
+'''
+
+STAND_IN_ELMER_EXPORT = '''\
+import json
+import os
+
+
+def export_elmer(simulations, path, script_folder="scripts", file_prefix="simulation", script_file="run.py",
+                 workflow=None, skip_errors=False, post_process=None, **solution_params):
+    """Records its arguments; the released function takes the workflow as a dictionary."""
+    ((simulation, solution),) = simulations
+    record = dict(workflow_type=type(workflow).__name__, workflow=workflow, solution=solution.params,
+                  layers=simulation.layers, files_before=sorted(os.listdir(path)))
+    (path / "export.json").write_text(json.dumps(record), encoding="utf-8")
+    return path / f"{file_prefix}.sh"
+'''
+
+STAND_IN_ELMER_SOLUTION = '''\
+class ElmerCapacitanceSolution:
+    def __init__(self, **params):
+        self.params = params
+'''
+
+KQCIRCUITS_4_9_20_MODULES = {
+    'pya_resolver.py': 'import klayout.db as pya\n',
+    'simulations/gds_simulation.py': STAND_IN_GDS_SIMULATION,
+    'simulations/export/elmer/elmer_export.py': STAND_IN_ELMER_EXPORT,
+    'simulations/export/elmer/elmer_solution.py': STAND_IN_ELMER_SOLUTION,
+}
+"""The modules of the KQCircuits 4.9.20 release that the script imports, as stand-ins."""
+
+RUN_WITH_STAND_IN = 'import runpy, sys; sys.path.insert(0, sys.argv[1]); runpy.run_path(sys.argv[2], run_name="__main__")'
+
+
+def kqcircuits_stand_in(root: Path, version: str, modules: Dict[str, str]) -> Path:
+    """A ``kqcircuits`` distribution of ``version`` with only ``modules``, importable from ``root``."""
+    package = root / 'kqcircuits'
+    for name, source in modules.items():
+        (package / name).parent.mkdir(parents=True, exist_ok=True)
+        (package / name).write_text(source, encoding='utf-8')
+    for directory in [package, *(path for path in package.rglob('*') if path.is_dir())]:
+        (directory / '__init__.py').touch()
+    dist_info = root / f'kqcircuits-{version}.dist-info'
+    dist_info.mkdir()
+    (dist_info / 'METADATA').write_text(f'Metadata-Version: 2.1\nName: kqcircuits\nVersion: {version}\n',
+                                        encoding='utf-8')
+    return root
+
+
+def test_script_exports_with_the_released_kqcircuits_api(scene: PEX25DScene, tmp_path: Path, run_python: RunPython):
+    # KQCircuits 4.9.20 has GdsSimulation but no ElmerWorkflow: export_elmer takes the workflow as a dictionary
+    options = {'solution': {'p_element_order': 2}, 'workflow': {'elmer_n_processes': 2}}
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path / 'out'), options=options)
+    stale = tmp_path / 'out' / 'KQCircuits_elmer' / 'two_nets.gds'
+    stale.parent.mkdir()
+    stale.write_text('stale geometry of an earlier export', encoding='utf-8')
+    stand_in = kqcircuits_stand_in(tmp_path / 'kqcircuits-4.9.20', '4.9.20', KQCIRCUITS_4_9_20_MODULES)
+
+    result = run_python(['-c', RUN_WITH_STAND_IN, str(stand_in), paths[0]])
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    record = json.loads((stale.parent / 'export.json').read_text(encoding='utf-8'))
+    assert record['workflow_type'] == 'dict'
+    assert record['workflow'] == {'run_klayout_gui': False, 'elmer_n_processes': 2}
+    assert record['solution']['p_element_order'] == 2
+    assert record['files_before'] == []  # the earlier export is removed first
+    rows = {row[1]: row for row in script_constants(Path(paths[0]))['LAYERS']}
+    assert {name: (layer['bottom'], layer['top'], layer['material'], layer.get('excitation'))
+            for name, layer in record['layers'].items()} == {name: row[2:] for name, row in rows.items()}
+
+
+@pytest.mark.parametrize('version, modules, message', [
+    # 4.9.19 is the last release without GdsSimulation
+    pytest.param('4.9.19', {name: source for name, source in KQCIRCUITS_4_9_20_MODULES.items()
+                            if name != 'simulations/gds_simulation.py'},
+                 'needs KQCircuits 4.9.20 or later, with GdsSimulation, but this Python has KQCircuits 4.9.19',
+                 id='before-gds-simulation'),
+    # A dependency missing from KQCircuits is reported as such, not as an old KQCircuits
+    pytest.param('4.9.20', {**KQCIRCUITS_4_9_20_MODULES, 'pya_resolver.py': 'import missing_kqcircuits_dependency\n'},
+                 "No module named 'missing_kqcircuits_dependency'", id='missing-dependency'),
+])
+def test_script_reports_an_unusable_kqcircuits(scene: PEX25DScene, tmp_path: Path, run_python: RunPython,
+                                               version: str, modules: Dict[str, str], message: str):
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path / 'out'))
+    stand_in = kqcircuits_stand_in(tmp_path / f'kqcircuits-{version}', version, modules)
+
+    result = run_python(['-c', RUN_WITH_STAND_IN, str(stand_in), paths[0]])
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert message in result.stderr, result.stderr
+    assert not (tmp_path / 'out' / 'KQCircuits_elmer').exists()
+
+
 KQCIRCUITS_PYTHON = os.environ.get('KQCIRCUITS_PYTHON', '')
 
 

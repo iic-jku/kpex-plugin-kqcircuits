@@ -41,7 +41,7 @@ SIDE_MESH_SLOPE = 0.5
 GDS_CELL = 'pex25d'
 
 REQUIRED_KQCIRCUITS = '4.9.20'
-"""The first KQCircuits release with ``GdsSimulation`` and ``ElmerWorkflow``, which the script uses."""
+"""The first KQCircuits release with ``GdsSimulation``, which the script uses."""
 
 SCRIPT_TEMPLATE = '''\
 """KQCircuits capacitance simulation of PEX25D scene {title}.
@@ -50,6 +50,9 @@ Written by kpex-plugin-kqcircuits from a resolved PEX25D scene; edit the export,
 Run it with a Python that has KQCircuits {required} or later installed:
 
     python {script_name}
+
+`export_elmer` copies the Elmer run scripts of KQCircuits, which only its source tree has.
+With KQCircuits installed from PyPI, set `KQC_ROOT_PATH` to a source tree of the same version.
 
 It loads `{gds_name}` into `PEX25DGdsSimulation`, a `GdsSimulation` with one simulation layer
 per GDS layer, and exports an Elmer capacitance simulation into `{output_name}/`, replacing
@@ -73,18 +76,13 @@ from importlib import metadata
 from pathlib import Path
 import shutil
 
-REQUIRED_KQCIRCUITS = {required!r}  # the first release with GdsSimulation and ElmerWorkflow
-KQCIRCUITS_MODULES = (
-    "kqcircuits",
-    "kqcircuits.simulations.gds_simulation",
-    "kqcircuits.simulations.export.elmer.workflow",
-)
+REQUIRED_KQCIRCUITS = {required!r}  # the first release with GdsSimulation
+KQCIRCUITS_MODULES = ("kqcircuits", "kqcircuits.simulations.gds_simulation")
 
 try:
     from kqcircuits.pya_resolver import pya
     from kqcircuits.simulations.export.elmer.elmer_export import export_elmer
     from kqcircuits.simulations.export.elmer.elmer_solution import ElmerCapacitanceSolution
-    from kqcircuits.simulations.export.elmer.workflow import ElmerWorkflow
     from kqcircuits.simulations.gds_simulation import GdsSimulation
 except ModuleNotFoundError as exc:
     if exc.name not in KQCIRCUITS_MODULES:
@@ -98,7 +96,7 @@ except ModuleNotFoundError as exc:
             found = "this Python has an older KQCircuits"
     raise SystemExit(
         f"{{Path(__file__).name}} needs KQCircuits {{REQUIRED_KQCIRCUITS}} or later, "
-        f"with GdsSimulation and ElmerWorkflow, but {{found}} ({{exc}}). "
+        f"with GdsSimulation, but {{found}} ({{exc}}). "
         f"See https://github.com/iic-jku/kpex-plugin-kqcircuits#run-the-script"
     ) from exc
 
@@ -163,7 +161,7 @@ def main():
     script = export_elmer(
         [(simulation, ElmerCapacitanceSolution(**solution))],
         path=OUTPUT_PATH,
-        workflow=ElmerWorkflow(**WORKFLOW),
+        workflow=WORKFLOW,
     )
     print(f"Elmer capacitance simulation exported; run it with: {{script}}")
 
