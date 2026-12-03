@@ -1,0 +1,61 @@
+// --------------------------------------------------------------------------------
+// SPDX-FileCopyrightText: 2026 Martin Jan Köhler and Harald Pretl
+// Johannes Kepler University, Institute for Integrated Circuits.
+//
+// This file is part of kpex-plugin-kqcircuits
+// (see https://github.com/iic-jku/kpex-plugin-kqcircuits).
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <http://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: GPL-3.0-or-later
+// --------------------------------------------------------------------------------
+syntax = "proto3";
+package kpex.kqcircuits;
+
+import "kpex/result/capacitance_matrix.proto";
+
+// KQCircuits/Elmer controls. Scheduling remains in core CalibrationSolveOptions.
+message CalibrationControls {
+    double mesh_size_sidewall_um = 1;
+    double mesh_size_max_um = 10;
+    // Scales both mesh lengths together, preserving their ratio.
+    double mesh_scale = 20;
+    uint32 polynomial_order = 30;
+    kpex.result.ElectrostaticBoundaryConditions.OuterBoundary outer_boundary = 40;
+    double linear_solver_tolerance = 50;
+    uint32 linear_solver_max_iterations = 60;
+}
+
+message CalibrationStatistics {
+    optional uint64 mesh_nodes = 1;
+    optional uint64 mesh_tetrahedra = 10;
+}
+
+// Immutable receipt saved with the actual mesh and unsymmetrized Elmer deck.
+message CalibrationInput {
+    message Terminal {
+        uint32 index = 1;
+        string conductor_id = 10;
+        string boundary_name = 20;
+    }
+    repeated Terminal terminals = 1;
+    CalibrationControls controls = 10;
+    CalibrationStatistics mesh_statistics = 20;
+    string kqcircuits_version = 30;
+    string gmsh_version = 40;
+    string elmer_grid_sha256 = 50;
+    string python_executable = 60;
+    // Explicit path relative to the primary input directory, never inferred
+    // from a directory scan or a numerical matrix position.
+    string mesh_directory = 70;
+}
