@@ -61,6 +61,7 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
+        shell: bash
         working-directory: kpex-plugin-kqcircuits
     strategy:
       fail-fast: false
@@ -119,6 +120,7 @@ jobs:
     timeout-minutes: 20
     defaults:
       run:
+        shell: bash
         working-directory: kpex-plugin-kqcircuits
     steps:
       - uses: actions/checkout@v7
