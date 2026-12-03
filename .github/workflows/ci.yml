@@ -59,6 +59,10 @@ jobs:
     name: Test ${{ matrix.os }}-py${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: kpex-plugin-kqcircuits
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +70,14 @@ jobs:
         python-version: ['3.12']
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: kpex-plugin-kqcircuits
+      - name: Checkout matching core calibration contracts
+        uses: actions/checkout@v7
+        with:
+          repository: iic-jku/kpex
+          ref: e7ca45fc075cebe8a75d6ab650276c10d71e01d2
+          path: kpex
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -87,6 +99,17 @@ jobs:
         run: |
           poetry check --lock
           poetry install --no-interaction
+      - name: Prepare pinned core schemas and technology data
+        run: |
+          poetry run python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import sys
+          core = Path('../kpex').resolve()
+          for command in (['scripts/build/generate_protobuf.py'],
+                          ['scripts/gen_tech_pb', 'kpex_protobuf']):
+              subprocess.run([sys.executable, *command], cwd=core, check=True)
+          PY
       - name: Run plugin contract tests
         run: poetry run pytest --color=no -rA
 
@@ -95,8 +118,20 @@ jobs:
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: kpex-plugin-kqcircuits
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: kpex-plugin-kqcircuits
+      - name: Checkout matching core calibration contracts
+        uses: actions/checkout@v7
+        with:
+          repository: iic-jku/kpex
+          ref: e7ca45fc075cebe8a75d6ab650276c10d71e01d2
+          path: kpex
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -106,8 +141,21 @@ jobs:
           virtualenvs-in-project: true
       - name: Install build checks
         run: poetry install --no-interaction
+      - name: Prepare pinned core schemas and technology data
+        run: |
+          poetry run python - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import sys
+          core = Path('../kpex').resolve()
+          for command in (['scripts/build/generate_protobuf.py'],
+                          ['scripts/gen_tech_pb', 'kpex_protobuf']):
+              subprocess.run([sys.executable, *command], cwd=core, check=True)
+          PY
       - name: Build wheel and source archive
         run: |
+          poetry run python scripts/generate_protobuf.py --core-protos ../kpex/protos
+          git diff --exit-code -- src/klayout_pex_plugins/kqcircuits/protobuf
           poetry build --output dist
           poetry run twine check --strict dist/*
       - name: Verify implicit namespace in wheel
@@ -142,7 +190,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: python-dist
-          path: dist
+          path: kpex-plugin-kqcircuits/dist
           retention-days: 7
           if-no-files-found: error
 

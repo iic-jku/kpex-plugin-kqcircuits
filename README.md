@@ -62,12 +62,13 @@ script stops with the reason.
 
 ### Geometry
 
-Every scene solid becomes a prism, which is a polygon region between two heights:
+The solids come from KPEX `scene_solids`, which the FasterCap export uses as well.
+Each is made of prisms, which are polygon regions between two heights:
 
 - Ground plane, metals and vias are `pec` conductors.
 - Simple dielectrics are bands across the domain.
 - Conformal dielectrics are grown around the root of their `WRAPS` chain, plus a
-  slab on the field, as in the KPEX FasterCap model.
+  slab on the field.
 - The background fills the rest of the domain.
 
 The exporter applies the PEX25D occupancy rule itself: conductors first, then the
@@ -81,8 +82,8 @@ rejected.
 
 A scene without `DOMAIN_BOX` or `DOMAIN_MARGIN` gets the `field_margin_um`
 option, 8 µm by default as for FasterCap, around its finite geometry. It is
-applied like a `DOMAIN_MARGIN`: on both sides in X and Y, and in Z only upward
-from the top of the ground plane. A scene without finite geometry then has
+rounded up to whole grid units and applied like a `DOMAIN_MARGIN`: on both sides
+in X and Y, and in Z only upward from the top of the ground plane. A scene without finite geometry then has
 nothing to bound and is rejected.
 
 ### Electrical identity
@@ -130,9 +131,12 @@ pex25d export scene.pex25d --to kqcircuits --out-dir out \
   --option 'workflow={"elmer_n_processes": 8}'
 ```
 
-The exporter checks that the values are literals. `KQCircuits` checks the names
-and values when the script runs. Entries of `solution` `mesh_size` add to the
-sidewall refinement and take precedence over it. Away from the sidewalls the mesh
+The exporter accepts JSON-like values: `None`, bools, finite numbers, strings,
+lists, tuples and mappings with string keys. It writes them as plain Python
+literals, so an `IntEnum` member, a named tuple or a `defaultdict` from a Python
+caller becomes its built-in value. `KQCircuits` checks the names and values when
+the script runs. Entries of `solution` `mesh_size` add to the sidewall refinement
+and take precedence over it. Away from the sidewalls the mesh
 comes from `KQCircuits` and is usually far too coarse for micrometre-scale
 geometry. Set `global_max` and check that the result converges.
 
@@ -180,10 +184,73 @@ environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
 
 ## Compatibility and licence
 
-- `kpex>=0.12.0,<1`
+- `kpex>=0.13.0,<1`
 - Generated script: `KQCircuits>=4.9.20` with its source tree; see [Run the script](#run-the-script)
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
+
+## Calibration runs
+
+The calibration backend requires `kpex 0.14.0` and `kpex-plugin-kqcircuits 0.4.0`
+(or the corresponding development sources until published). Install KQCircuits
+`4.9.20` or later and Gmsh in the Python environment used for export, and make
+`ElmerGrid` and `ElmerSolver` available on `PATH`. `KQCIRCUITS_PYTHON` can select
+a separate Python interpreter for KQCircuits.
+
+```sh
+kpex calibrate solve --manifest overlap-patterns/manifest.json \
+  --solver kqcircuits --solver-options kqcircuits-controls.pb.json \
+  --jobs 1 --threads-per-job 1 --solver-timeout-seconds 900 \
+  --out-dir overlap-kqcircuits
+kpex calibrate collect --manifest overlap-kqcircuits/manifest.json \
+  --out-dir overlap-kqcircuits-collected
+```
+
+`kqcircuits-controls.pb.json` is a complete protobuf `CalibrationControls` message:
+
+```json
+{
+  "meshSizeSidewallUm": 0.6,
+  "meshSizeMaxUm": 3.0,
+  "meshScale": 1.0,
+  "polynomialOrder": 2,
+  "outerBoundary": "ZERO_NORMAL_FLUX",
+  "linearSolverTolerance": 1e-8,
+  "linearSolverMaxIterations": 500
+}
+```
+
+- `meshScale` changes both mesh lengths together, retaining their ratio
+- Linear-tolerance refinement requires the exact same mesh and unchanged remaining controls
+- Domain-margin refinement changes the prepared scene, independently of mesh and linear tolerance
+- The initial backend uses one non-adaptive mesh per run, with polynomial orders `1`, `2` or `3`
+- The finite exterior has zero normal flux; every conductor, including the reference conductor, is excited in turn
+
+Elmer's unsymmetrized lumped coefficients are converted to a Maxwell capacitance
+matrix, preserving directed entries and signed numerical residues. The saved
+`DISCRETE_REACTION` derivation identifies charges obtained from the assembled
+finite-element equations. Those reactions can closely agree with a field-energy
+matrix without independently checking the electric-field integration at conductor
+surfaces. Collection therefore succeeds, but qualification rejects reaction-only
+evidence until independent surface-charge evidence is supplied. This backend does
+not yet produce an accepted calibration fit.
+
+The native mesh, terminal mapping, controls, executable identity and output remain
+available for offline collection. No KQCircuits, Gmsh or Elmer installation is
+needed to reread saved results. See the [Elmer Models Manual](https://ftp.csc.fi/pub/files/index/elmer/doc/ElmerModelsManual.pdf)
+for the electrostatics solver and the
+[Elmer Solver Manual](https://ftp.csc.fi/pub/files/index/elmer/doc/ElmerSolverManual.pdf)
+for constraint-mode fluxes.
+
+Run exploratory studies inside a verified hard memory limit with swap disabled.
+The CLI timeout does not impose a memory limit. Use one job and one thread, retain
+a process-tree memory guard, and keep the same guard active during mesh preparation.
+
+To regenerate the committed plugin messages:
+
+```sh
+python scripts/generate_protobuf.py --core-protos ../kpex/protos
+```
 
 ## Acknowledgements
 
