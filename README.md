@@ -62,12 +62,13 @@ script stops with the reason.
 
 ### Geometry
 
-Every scene solid becomes a prism, which is a polygon region between two heights:
+The solids come from KPEX `scene_solids`, which the FasterCap export uses as well.
+Each is made of prisms, which are polygon regions between two heights:
 
 - Ground plane, metals and vias are `pec` conductors.
 - Simple dielectrics are bands across the domain.
 - Conformal dielectrics are grown around the root of their `WRAPS` chain, plus a
-  slab on the field, as in the KPEX FasterCap model.
+  slab on the field.
 - The background fills the rest of the domain.
 
 The exporter applies the PEX25D occupancy rule itself: conductors first, then the
@@ -81,8 +82,8 @@ rejected.
 
 A scene without `DOMAIN_BOX` or `DOMAIN_MARGIN` gets the `field_margin_um`
 option, 8 µm by default as for FasterCap, around its finite geometry. It is
-applied like a `DOMAIN_MARGIN`: on both sides in X and Y, and in Z only upward
-from the top of the ground plane. A scene without finite geometry then has
+rounded up to whole grid units and applied like a `DOMAIN_MARGIN`: on both sides
+in X and Y, and in Z only upward from the top of the ground plane. A scene without finite geometry then has
 nothing to bound and is rejected.
 
 ### Electrical identity
@@ -180,7 +181,7 @@ environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
 
 ## Compatibility and licence
 
-- `kpex>=0.12.0,<1`
+- `kpex>=0.13.0,<1`
 - Generated script: `KQCircuits>=4.9.20` with its source tree; see [Run the script](#run-the-script)
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
