@@ -32,15 +32,19 @@ This writes three files, with the default prefix `KQCircuits_`:
 ### Run the script
 
 The export itself needs neither `KQCircuits` nor `Elmer`. The generated script needs
-`KQCircuits` 4.9.20 or later, the first release with `GdsSimulation` and
-`ElmerWorkflow`. Install it from [PyPI](https://pypi.org/project/kqcircuits/) or from
-source, as described in the
-[KQCircuits developer setup](https://iqm-finland.github.io/KQCircuits/developer/setup.html).
+`KQCircuits` 4.9.20 or later, the first release with `GdsSimulation`. On an older
+version it stops with a message that names the version it found.
 
-4.9.20 is not released yet; PyPI and [GitHub](https://github.com/iqm-finland/KQCircuits)
-have 4.9.14. Until it is released, the script runs only with a `KQCircuits` development
-version that has both classes. On an older version it stops with a message that names
-the version it found.
+`export_elmer` copies the Elmer run scripts of `KQCircuits`, which only its source tree
+has. Install `KQCircuits` from source, as described in the
+[KQCircuits developer setup](https://iqm-finland.github.io/KQCircuits/developer/setup.html).
+Or install it from [PyPI](https://pypi.org/project/kqcircuits/) and set `KQC_ROOT_PATH`
+to a source tree of the same version:
+
+```bash
+git clone --depth 1 --branch v4.9.20 https://github.com/iqm-finland/KQCircuits.git
+export KQC_ROOT_PATH=$PWD/KQCircuits
+```
 
 Run the script with a Python that has `KQCircuits`, then the Elmer script it prints:
 
@@ -118,7 +122,7 @@ entries of `MESH_SIZE` in the script.
 | Option | Content |
 |---|---|
 | `solution` | Keyword arguments of `ElmerCapacitanceSolution`, for example `mesh_size` and `p_element_order` |
-| `workflow` | Keyword arguments of `ElmerWorkflow`, over the default `{"run_klayout_gui": false}` |
+| `workflow` | Workflow dictionary of `export_elmer`, over the default `{"run_klayout_gui": false}` |
 | `field_margin_um` | Margin in µm for a scene without domain, default `8`; also set by `--field-margin` |
 
 ```bash
@@ -151,6 +155,7 @@ The plugin does not declare a `KQCircuits` dependency; only the generated script
 ```bash
 poetry run pytest
 KQCIRCUITS_PYTHON=/path/to/kqc/python poetry run pytest   # also run the generated script
+# with KQCircuits from PyPI, also set KQC_ROOT_PATH, see Run the script
 poetry build
 poetry run twine check --strict dist/*
 ```
@@ -159,8 +164,9 @@ Tests cover registration through the real KPEX registry, lazy loading, coexisten
 with other namespace packages, written files and the CLI. Prism volumes are checked
 against values computed by hand from `testdata/two_nets.pex25d`. Failed exports
 must preserve inputs and existing files. The generated script also runs against
-stand-ins for an older and a current `KQCircuits`, which checks its version message and
-the replacement of its output directory. With `KQCIRCUITS_PYTHON` set, a test runs the
+stand-ins for the `KQCircuits` 4.9.19 and 4.9.20 modules it imports. They check its
+version message, the arguments it passes to `export_elmer` and the replacement of its
+output directory. With `KQCIRCUITS_PYTHON` set, a test runs the
 generated script with a real `KQCircuits` and compares the simulation it exports with
 the layer table.
 
@@ -176,7 +182,7 @@ environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
 ## Compatibility and licence
 
 - `kpex>=0.13.0,<1`
-- Generated script: `KQCircuits>=4.9.20`, not released yet; see [Run the script](#run-the-script)
+- Generated script: `KQCircuits>=4.9.20` with its source tree; see [Run the script](#run-the-script)
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
 
