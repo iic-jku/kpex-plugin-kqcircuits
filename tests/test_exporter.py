@@ -27,6 +27,8 @@
 from __future__ import annotations
 
 import ast
+from collections import OrderedDict, defaultdict, namedtuple
+import enum
 from importlib import metadata
 import json
 import os
@@ -76,6 +78,26 @@ TWO_NETS_SIDEWALLS = [
     'via1_signal_1&ild_2', 'met2_signal_1&air_1', 'met1_signal_2&lint_1', 'met1_signal_2&lint_2',
     'met2_signal_3&air_1',
 ]
+
+
+class Order(enum.IntEnum):
+    SECOND = 2
+
+
+class Micrometres(float):
+    def __repr__(self) -> str:
+        return f'Micrometres({float(self)})'
+
+
+class Name(str):
+    def __repr__(self) -> str:
+        return f'Name({str(self)!r})'
+
+
+SideMesh = namedtuple('SideMesh', 'size distance slope')
+
+CYCLIC: List[Any] = []
+CYCLIC.append(CYCLIC)
 
 
 def test_registered_factory_is_loadable():
@@ -219,6 +241,12 @@ def test_cli_exports_a_scene_without_domain(scene_path: Path, tmp_path: Path, ru
     pytest.param({'field_margin_um': float('inf')}, 'finite', id='infinite-field-margin'),
     pytest.param({'field_margin_um': '8'}, 'must be a number', id='field-margin-text'),
     pytest.param({'field_margin_um': True}, 'must be a number', id='field-margin-bool'),
+    # Nested and subclassed values are checked like plain ones, at any depth
+    pytest.param({'solution': {'mesh_size': {'a&b': (0.1, float('nan'))}}}, 'must be finite', id='nan-in-tuple'),
+    pytest.param({'solution': {'percent_error': Micrometres('inf')}}, 'must be finite', id='infinite-float-subclass'),
+    pytest.param({'solution': {'mesh_size': {'a&b': {0.1, 0.2}}}}, 'must be a number', id='set'),
+    pytest.param({'workflow': {'python_executable': b'python'}}, 'must be a number', id='bytes'),
+    pytest.param({'workflow': {'sbatch_parameters': CYCLIC}}, 'contains itself', id='cyclic'),
 ])
 def test_invalid_options_are_rejected_without_side_effects(scene: PEX25DScene, export_destination: Path,
                                                            options: Dict[str, Any], message: str):
@@ -226,6 +254,36 @@ def test_invalid_options_are_rejected_without_side_effects(scene: PEX25DScene, e
     with pytest.raises(ExportError, match=message):
         pex25d.export(scene, target='kqcircuits', output_dir_path=str(export_destination), options=options)
     assert scene.SerializeToString(deterministic=True) == before_scene
+
+
+@pytest.mark.parametrize('solution, expected', [
+    # Containers whose repr is a constructor call: written as their plain built-in form,
+    # tuples stay tuples
+    pytest.param({'mesh_size': defaultdict(float, {'global_max': 1.0})},
+                 {'mesh_size': {'global_max': 1.0}}, id='defaultdict'),
+    pytest.param({'mesh_size': MappingProxyType({'global_max': 1.0})},
+                 {'mesh_size': {'global_max': 1.0}}, id='mapping-proxy'),
+    pytest.param(OrderedDict(mesh_size=OrderedDict(global_max=1.0)), {'mesh_size': {'global_max': 1.0}},
+                 id='ordered-dict'),
+    pytest.param({'mesh_size': {'met1&air': SideMesh(0.1, 0.2, 0.5)}},
+                 {'mesh_size': {'met1&air': (0.1, 0.2, 0.5)}}, id='named-tuple'),
+    pytest.param({'mesh_size': {'met1&air': [SideMesh(0.1, 0.2, 0.5)]}},
+                 {'mesh_size': {'met1&air': [(0.1, 0.2, 0.5)]}}, id='named-tuple-in-list'),
+    # Primitive subclasses with a repr of their own: written as their base value, also as keys
+    pytest.param({'p_element_order': Order.SECOND}, {'p_element_order': 2}, id='int-enum'),
+    pytest.param({'percent_error': Micrometres(0.005)}, {'percent_error': 0.005}, id='float-subclass'),
+    pytest.param({'tool': Name('capacitance')}, {'tool': 'capacitance'}, id='str-subclass'),
+    pytest.param({'mesh_size': {Name('global_max'): 1.0}}, {'mesh_size': {'global_max': 1.0}},
+                 id='str-subclass-key'),
+])
+def test_option_values_are_written_as_plain_literals(scene: PEX25DScene, tmp_path: Path,
+                                                     solution: Dict[str, Any], expected: Dict[str, Any]):
+    paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path), options={'solution': solution})
+    script = Path(paths[0])
+    compile(script.read_text(encoding='utf-8'), str(script), 'exec')
+    constants = script_constants(script)
+    assert 'SOLUTION' in constants, 'the option is no Python literal in the script'
+    assert constants['SOLUTION'] == expected
 
 
 def test_conductor_with_empty_geometry_gets_no_excitation(scene_path: Path, tmp_path: Path):

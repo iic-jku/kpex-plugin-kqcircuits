@@ -130,9 +130,12 @@ pex25d export scene.pex25d --to kqcircuits --out-dir out \
   --option 'workflow={"elmer_n_processes": 8}'
 ```
 
-The exporter checks that the values are literals. `KQCircuits` checks the names
-and values when the script runs. Entries of `solution` `mesh_size` add to the
-sidewall refinement and take precedence over it. Away from the sidewalls the mesh
+The exporter accepts JSON-like values: `None`, bools, finite numbers, strings,
+lists, tuples and mappings with string keys. It writes them as plain Python
+literals, so an `IntEnum` member, a named tuple or a `defaultdict` from a Python
+caller becomes its built-in value. `KQCircuits` checks the names and values when
+the script runs. Entries of `solution` `mesh_size` add to the sidewall refinement
+and take precedence over it. Away from the sidewalls the mesh
 comes from `KQCircuits` and is usually far too coarse for micrometre-scale
 geometry. Set `global_max` and check that the result converges.
 
