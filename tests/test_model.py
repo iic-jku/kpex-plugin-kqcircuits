@@ -162,7 +162,7 @@ def test_excitations_follow_the_first_conductor_with_geometry(scene: PEX25DScene
 
 def test_scene_without_domain_or_finite_geometry_is_rejected(scene: PEX25DScene):
     scene.ClearField('domain')
-    with pytest.raises(ExportError, match='neither DOMAIN_BOX nor DOMAIN_MARGIN and has no finite geometry'):
+    with pytest.raises(ExportError, match='neither a domain nor finite geometry'):
         build_model(scene)
 
 
@@ -179,7 +179,9 @@ def without_domain(scene: PEX25DScene) -> PEX25DScene:
     pytest.param(None, (-8000, -8000, 11000, 10000), 10400, id='default-8um'),
     pytest.param(0, (0, 0, 3000, 2000), 2400, id='zero'),
     pytest.param(1.5, (-1500, -1500, 4500, 3500), 3900, id='1.5um'),
-    pytest.param(0.0014, (-1, -1, 3001, 2001), 2401, id='rounded-to-the-grid'),
+    # Rounded up to whole grid units, so the field never falls short of the margin
+    pytest.param(0.001, (-1, -1, 3001, 2001), 2401, id='one-grid-unit'),
+    pytest.param(0.0014, (-2, -2, 3002, 2002), 2402, id='rounded-up-to-the-grid'),
 ])
 def test_field_margin_bounds_a_scene_without_domain(scene: PEX25DScene, margin_um, field, zhigh):
     scene = without_domain(scene)
@@ -188,6 +190,29 @@ def test_field_margin_bounds_a_scene_without_domain(scene: PEX25DScene, margin_u
     # Z grows only upward; the bottom is the ground plane's
     assert (model.zlow, model.zhigh) == (-400, zhigh)
     assert sum(volumes(model).values()) == kdb.Box(*field).area() * (zhigh + 400)
+
+
+@pytest.fixture
+def nm_scene(scene_path: Path) -> PEX25DScene:
+    return pex25d.resolve(pex25d.read(str(scene_path.with_name('two_nets_nm.pex25d'))))
+
+
+@pytest.mark.parametrize('declared_domain', [True, False])
+def test_scene_in_nanometres_gives_the_same_model(scene: PEX25DScene, nm_scene: PEX25DScene,
+                                                   declared_domain: bool):
+    # The nm scene's grid of 1 nm is the µm scene's 0.001 µm, so the grid units agree. Without a
+    # domain, the default 8 µm field margin is 8000 grid units in both, in X, Y and Z.
+    if not declared_domain:
+        scene, nm_scene = without_domain(scene), without_domain(nm_scene)
+    um_model, nm_model = build_model(scene), build_model(nm_scene)
+    assert nm_model.grid == um_model.grid == Fraction(1, 1000)
+    assert (nm_model.field, nm_model.zlow, nm_model.zhigh) == (um_model.field, um_model.zlow, um_model.zhigh)
+    assert nm_model.field == (kdb.Box(-2000, -2000, 5000, 4000) if declared_domain
+                              else kdb.Box(-8000, -8000, 11000, 10000))
+    assert [(p.name, p.zlow, p.zhigh, p.material, p.excitation) for p in nm_model.prisms] == \
+           [(p.name, p.zlow, p.zhigh, p.material, p.excitation) for p in um_model.prisms]
+    assert all((a.region ^ b.region).is_empty() for a, b in zip(nm_model.prisms, um_model.prisms))
+    assert geometry_perimeter(nm_model) == 10
 
 
 def test_field_margin_is_ignored_for_a_declared_domain(scene: PEX25DScene):
@@ -224,6 +249,30 @@ def test_domain_box_below_the_ground_plane(scene_path: Path, tmp_path: Path):
     assert side_contacts(model) == expected
     # The domain has no effect on the sidewall mesh size
     assert geometry_perimeter(model) == 10
+
+
+def material_at(model: SimulationModel, x: int, y: int, z: int) -> str:
+    """The material of the one prism containing the grid square at (x, y) at height z."""
+    square = kdb.Region(kdb.Box(x, y, x + 1, y + 1))
+    (material,) = [p.material for p in model.prisms
+                   if p.zlow <= z < p.zhigh and not (p.region & square).is_empty()]
+    return material
+
+
+def test_planarizing_film_reaches_its_field_top_beside_its_root(scene: PEX25DScene):
+    # lint 800 thick on the field (z 1000..1800) is higher than over met1 (1400 + 100). Beside met1,
+    # within the 100 it grows, it reaches its field top as well; the occupancy rule must not leave a
+    # notch there for ild. x 1050 is 50 beside A's met1 (x 0..1000).
+    next(d for d in scene.dielectrics if d.name == 'lint').thickness_on_field = 800
+    model = build_model(scene)
+    assert material_at(model, 1050, 250, 1499) == 'lint'   # below the top over met1
+    assert material_at(model, 1050, 250, 1700) == 'lint'   # between that and the field top
+    assert material_at(model, 1050, 250, 1799) == 'lint'
+    assert material_at(model, 1050, 250, 1800) == 'ild'    # above the field top
+    assert material_at(model, 1500, 250, 1799) == 'lint'   # on the field
+    assert material_at(model, 500, 250, 1450) == 'lint'    # over met1
+    assert material_at(model, 500, 250, 1500) == 'cap'     # above lint over met1
+    assert sum(volumes(model).values()) == FIELD * 3800
 
 
 def test_names_are_unique_identifiers(scene: PEX25DScene):

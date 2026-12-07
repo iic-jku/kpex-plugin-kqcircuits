@@ -167,6 +167,19 @@ def test_export_writes_script_geometry_and_excitations(scene: PEX25DScene, tmp_p
         ]}
 
 
+def test_scene_in_nanometres_exports_the_same_script(scene_path: Path, tmp_path: Path):
+    # The same scene in µm and in nm: DBU, layer heights in µm and the sidewall mesh size agree
+    constants = []
+    for name in ('two_nets.pex25d', 'two_nets_nm.pex25d'):
+        scene = pex25d.resolve(pex25d.read(str(scene_path.with_name(name))))
+        paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path / name))
+        constants.append(script_constants(Path(paths[0])))
+    um, nm = constants
+    assert nm['DBU'] == 0.001
+    assert nm['SIDE_MESH_SIZE'] == [0.1, 0.1, 0.5]
+    assert nm == um
+
+
 def test_gds_layers_match_the_layer_table(scene: PEX25DScene, tmp_path: Path):
     paths = pex25d.export(scene, target='kqcircuits', output_dir_path=str(tmp_path))
     layers = script_constants(Path(paths[0]))['LAYERS']

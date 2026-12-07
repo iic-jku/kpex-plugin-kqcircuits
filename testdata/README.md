@@ -8,3 +8,6 @@ It contains two named nets, a floating conductor, a via, a ground plane and nest
 conformal dielectrics. Its dimensions are synthetic and small enough that the expected
 prism volumes in `tests/test_model.py` can be computed by hand. It is not a PDK
 calibration reference.
+
+`two_nets_nm.pex25d` is the same scene in nanometres (`UNITS LENGTH nm GRID 1`). Its grid of
+1 nm equals the 0.001 µm grid of `two_nets.pex25d`, so both give the same model.
