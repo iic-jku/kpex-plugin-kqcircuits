@@ -180,7 +180,7 @@ belongs to this distribution.
 ## Migration
 
 Moving from `klayout-pex-plugin-kqcircuits`? Install the renamed plugins in a fresh
-environment with `kpex>=0.12.0` to avoid registering the same exporters twice.
+environment with `kpex>=0.13.0` to avoid registering the same exporters twice.
 
 ## Compatibility and licence
 

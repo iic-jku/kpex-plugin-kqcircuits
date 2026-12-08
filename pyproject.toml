@@ -1,6 +1,6 @@
 [project]
 name = "kpex-plugin-kqcircuits"
-version = "0.3.0"
+version = "0.4.0"
 description = "Export KPEX scenes as KQCircuits Elmer capacitance simulations"
 authors = [{ name = "Martin Köhler", email = "info@martinjankoehler.com" }]
 license = "GPL-3.0-or-later"
