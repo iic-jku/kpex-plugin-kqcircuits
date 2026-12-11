@@ -176,7 +176,7 @@ def test_cold_backend_and_saved_controls_need_no_native_libraries(tmp_path: Path
     code = """
 import sys
 from pathlib import Path
-from kpex.calibration.artifacts import read_message
+from kpex.plugin_api.v1.calibration_artifacts import read_message
 from kpex.calibration.backend import calibration_backend
 from kpex_protobuf.kpex.calibration.solving_pb2 import CalibrationRunManifest
 from klayout_pex_plugins.kqcircuits.protobuf.calibration_pb2 import CalibrationControls
