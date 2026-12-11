@@ -44,6 +44,11 @@ open the exported geometry in KLayout unless it is false."""
 OPTION_NAMES = ('field_margin_um', 'solution', 'workflow')
 
 
+def simulation_name(scene: PEX25DScene) -> str:
+    source = next((entry.value for entry in scene.metadata if entry.key == 'source_cell'), '')
+    return re.sub(r'[^A-Za-z0-9_]', '_', source) or 'pex25d'
+
+
 def _field_margin_um(options: Mapping[str, Any]) -> Optional[float]:
     """The ``field_margin_um`` option (``pex25d export --field-margin``), or ``None`` if not given."""
     value = options.get('field_margin_um')
@@ -176,8 +181,7 @@ class KQCircuitsSceneExporter:
                                       f"'{exc.name or 'its modules'}': {exc}") from exc
 
         model = build_model(scene, DEFAULT_FIELD_MARGIN_UM if field_margin_um is None else field_margin_um)
-        source = next((entry.value for entry in scene.metadata if entry.key == 'source_cell'), '')
-        name = re.sub(r'[^A-Za-z0-9_]', '_', source) or 'pex25d'
+        name = simulation_name(scene)
         os.makedirs(output_dir_path, exist_ok=True)
         return write_outputs(model, output_dir=Path(output_dir_path), prefix=prefix or self.default_prefix,
                              title=name, name=name, solution=solution, workflow=workflow)

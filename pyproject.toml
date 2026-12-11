@@ -13,7 +13,7 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
 ]
-dependencies = ["kpex>=0.13.0,<1"]
+dependencies = ["kpex>=0.14.0,<1"]
 
 [project.urls]
 repository = "https://github.com/iic-jku/kpex-plugin-kqcircuits"
@@ -23,18 +23,33 @@ issues = "https://github.com/iic-jku/kpex-plugin-kqcircuits/issues"
 [project.entry-points."klayout_pex.exporters.v1"]
 kqcircuits = "klayout_pex_plugins.kqcircuits:create_exporter"
 
+[project.entry-points."kpex.calibration_backends.v1"]
+kqcircuits = "klayout_pex_plugins.kqcircuits.calibration:create_calibration_backend"
+
+[project.entry-points."kpex.protobuf_messages.v1"]
+"kpex.kqcircuits.CalibrationControls" = "klayout_pex_plugins.kqcircuits.protobuf.calibration_pb2:CalibrationControls"
+"kpex.kqcircuits.CalibrationStatistics" = "klayout_pex_plugins.kqcircuits.protobuf.calibration_pb2:CalibrationStatistics"
+
 [tool.poetry]
 packages = [{ include = "klayout_pex_plugins/kqcircuits", from = "src" }]
 include = [
     { path = "tests", format = "sdist" },
     { path = "testdata", format = "sdist" },
+    { path = "protos", format = "sdist" },
+    { path = "scripts/generate_protobuf.py", format = "sdist" },
 ]
+
+# Use the reviewed core contracts until 0.14.0 is published. Distribution
+# metadata retains the version requirement above; refresh this lock for release.
+[tool.poetry.dependencies]
+kpex = { path = "../kpex", develop = true }
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.0"
 allure-pytest = ">=2.13.5"
 coverage = ">=7.6.8"
 twine = ">=6.1,<7"
+grpcio-tools = ">=1.81,<1.82"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
