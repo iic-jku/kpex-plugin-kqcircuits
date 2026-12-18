@@ -76,7 +76,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: iic-jku/kpex
-          ref: cc4aad3fe10c7153873fc3e8684fa186b9f0606a
+          ref: 05ce4e40031c570a7dad860f58cea2d53ce4c659
           path: kpex
       - uses: actions/setup-python@v7
         with:
@@ -130,7 +130,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: iic-jku/kpex
-          ref: cc4aad3fe10c7153873fc3e8684fa186b9f0606a
+          ref: 05ce4e40031c570a7dad860f58cea2d53ce4c659
           path: kpex
       - uses: actions/setup-python@v7
         with:
