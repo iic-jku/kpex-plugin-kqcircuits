@@ -28,8 +28,8 @@ from pathlib import Path
 import subprocess
 
 import pytest
-from kpex.plugin_api.v1.calibration import CalibrationError
-from kpex.plugin_api.v1.calibration_artifacts import sha256_file
+from kpex.plugin_api.v1.field_solver import FieldSolverError
+from kpex.plugin_api.v1.artifacts import sha256_file
 from klayout_pex_plugins.kqcircuits import execution
 
 
@@ -56,12 +56,12 @@ def test_elmer_identity_is_verified_before_export(tmp_path: Path, monkeypatch: p
         assert identity.version == '26.2-test'
         assert identity.executable_sha256 == sha256_file(binary)
     else:
-        with pytest.raises(CalibrationError):
+        with pytest.raises(FieldSolverError):
             execution.solver_identity('ElmerSolver')
 
 
 @pytest.mark.parametrize('header', ['', '0 1 4\n1\n504 1\n', '4 1 4\n1\n303 4\n', '4 1 4\n2\n504 1\n'])
 def test_invalid_mesh_counts_are_not_statistics(tmp_path: Path, header: str):
     (tmp_path / 'mesh.header').write_text(header, encoding='utf-8')
-    with pytest.raises(CalibrationError, match='mesh statistics'):
+    with pytest.raises(FieldSolverError, match='mesh statistics'):
         execution.mesh_statistics(tmp_path)

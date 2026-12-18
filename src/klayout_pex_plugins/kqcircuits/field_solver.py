@@ -22,7 +22,7 @@
 # --------------------------------------------------------------------------------
 #
 
-"""KQCircuits calibration execution, offline collection and refinement evidence."""
+"""KQCircuits/Elmer field-solver backend: offline collection and calibration refinement evidence."""
 
 import hashlib
 import math
@@ -33,12 +33,10 @@ from typing import List, Sequence, Tuple, TYPE_CHECKING
 from google.protobuf.any_pb2 import Any
 from google.protobuf.message import DecodeError
 
-from kpex.plugin_api.v1.calibration import CalibrationError, RefinementControls, SolveOptions
-from kpex.plugin_api.v1.calibration_artifacts import artifact_path, read_message, artifact_reference
-from kpex_protobuf.kpex.calibration.solving_pb2 import (
-    CalibrationCaseResult, CalibrationRunCase, CalibrationRunCheckpoint, CalibrationRunManifest, CalibrationSolveOptions,
-)
-from kpex_protobuf.kpex.calibration.preparation_pb2 import CalibrationCase
+from kpex.plugin_api.v1.artifacts import artifact_path, read_message, artifact_reference
+from kpex.plugin_api.v1.calibration import CalibrationError, RefinementControls
+from kpex.plugin_api.v1.field_solver import FieldSolverError, SolveOptions
+from kpex_protobuf.kpex.result.solver_run_pb2 import SolverRunCase, SolverRunCaseResult, SolverRunCheckpoint, SolverRunOptions
 from kpex_protobuf.kpex.calibration.qualification_pb2 import CalibrationRefinementAxis as Axis, CalibrationRefinementLevel
 from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 from kpex_protobuf.kpex.result.capacitance_matrix_pb2 import CapacitanceDerivation as Derivation
@@ -56,29 +54,29 @@ def _statistics(payload: Any) -> CalibrationStatistics:
     result = CalibrationStatistics()
     try:
         if not payload.Unpack(result):
-            raise CalibrationError('KQCircuits requires typed CalibrationStatistics')
+            raise FieldSolverError('KQCircuits requires typed CalibrationStatistics')
     except DecodeError as exc:
-        raise CalibrationError('Invalid KQCircuits statistics payload') from exc
+        raise FieldSolverError('Invalid KQCircuits statistics payload') from exc
     return result
 
 
-def _collect(case: CalibrationRunCase, checkpoint: CalibrationRunCheckpoint, pattern: CalibrationCase,
-             root: Path, version: str) -> CalibrationCaseResult:
+def _collect(case: SolverRunCase, checkpoint: SolverRunCheckpoint, root: Path, version: str,
+             conductor_ids: Sequence[str]) -> SolverRunCaseResult:
     primary = artifact_path(root, case.primary_input_path)
     metadata_path = primary.with_name('calibration-input.pb.json')
     if metadata_path.relative_to(root).as_posix() not in {item.path for item in case.inputs}:
-        raise CalibrationError('KQCircuits terminal mapping is absent from the saved inputs')
+        raise FieldSolverError('KQCircuits terminal mapping is absent from the saved inputs')
     metadata = read_message(metadata_path, CalibrationInput())
     check_deck(primary, metadata)
     terminals = {terminal.index: terminal.conductor_id for terminal in metadata.terminals}
     if len(terminals) != len(metadata.terminals):
-        raise CalibrationError('KQCircuits input repeats a terminal index')
+        raise FieldSolverError('KQCircuits input repeats a terminal index')
     mesh = artifact_path(primary.parent, f'{metadata.mesh_directory}/mesh.header').parent
     if mesh_statistics(mesh) != metadata.mesh_statistics:
-        raise CalibrationError('Elmer mesh counts differ from the preparation receipt')
+        raise FieldSolverError('Elmer mesh counts differ from the preparation receipt')
     relative = f'cases/{case.case_id}/postpro/capacitance.dat'
     if relative not in {item.artifact.path for item in checkpoint.outputs}:
-        raise CalibrationError(f"Missing declared Elmer output '{relative}'")
+        raise FieldSolverError(f"Missing declared Elmer output '{relative}'")
     matrix = artifact_path(root, relative)
     log = artifact_path(root, case.log_path)
     text = log.read_text(encoding='utf-8', errors='replace')
@@ -86,24 +84,24 @@ def _collect(case: CalibrationRunCase, checkpoint: CalibrationRunCheckpoint, pat
     modes = [int(value) for value in re.findall(
         r'^ConstraintModesDriver: Mode (\d+) computed, doing some postprocessing', text, re.MULTILINE)]
     if versions != [version]:
-        raise CalibrationError('Elmer native log version differs from the recorded executable')
+        raise FieldSolverError('Elmer native log version differs from the recorded executable')
     if (modes != list(range(1, len(terminals) + 1))
             or 'MAIN: *** Elmer Solver: ALL DONE ***' not in text
             or re.search(r'did not converge|not converged|exceeded.*iterations|^FATAL', text, re.I | re.M)):
-        raise CalibrationError('Elmer did not finish converged solves for every declared terminal')
-    native, measured = read_matrix(matrix, terminals, list(pattern.measurement.conductor_order),
-                                   pattern.measurement.reference.profile)
-    record = CalibrationCaseResult(status=CalibrationCaseResult.COLLECTED,
+        raise FieldSolverError('Elmer did not finish converged solves for every declared terminal')
+    native = read_matrix(matrix, terminals, conductor_ids)
+    record = SolverRunCaseResult(status=SolverRunCaseResult.COLLECTED,
                                    primary_derivation=Derivation.DISCRETE_REACTION)
-    evaluation = record.evaluations.add(derivation=Derivation.DISCRETE_REACTION,
-                                        native_matrix=native, measured_matrix=measured)
+    evaluation = record.evaluations.add(derivation=Derivation.DISCRETE_REACTION, native_matrix=native)
     evaluation.source_artifacts.extend(artifact_reference(path, root) for path in (matrix, log))
     record.solver_statistics.Pack(metadata.mesh_statistics)
     record.diagnostics.append('Independent surface-charge integration is unavailable; discrete reactions alone cannot qualify a fit')
     return record
 
 
-class KQCircuitsCalibrationBackend:
+class KQCircuitsBackend:
+    """KQCircuits/Elmer electrostatic field-solver backend, which also qualifies calibration measurements."""
+
     @classmethod
     def solver_name(cls) -> str:
         return 'kqcircuits'
@@ -114,10 +112,10 @@ class KQCircuitsCalibrationBackend:
     def default_options(self) -> KQCircuitsSolveOptions:
         return KQCircuitsSolveOptions()
 
-    def options_message(self, options: SolveOptions) -> CalibrationSolveOptions:
+    def options_message(self, options: SolveOptions) -> SolverRunOptions:
         return options_message(options)
 
-    def options_from_message(self, options: CalibrationSolveOptions) -> KQCircuitsSolveOptions:
+    def options_from_message(self, options: SolverRunOptions) -> KQCircuitsSolveOptions:
         return options_from_message(options)
 
     def solver_identity(self, executable: str) -> SolverIdentity:
@@ -125,11 +123,11 @@ class KQCircuitsCalibrationBackend:
         return solver_identity(executable)
 
     def prepare_case(self, scene: PEX25DScene, directory: Path, options: KQCircuitsSolveOptions,
-                     solver: SolverIdentity, case: CalibrationRunCase) -> Tuple[List[Path], Path]:
+                     solver: SolverIdentity, case: SolverRunCase) -> Tuple[List[Path], Path]:
         from .execution import prepare_case
         return prepare_case(scene, directory, options, case)
 
-    def execution_arguments(self, case: CalibrationRunCase, solver: SolverIdentity, root: Path,
+    def execution_arguments(self, case: SolverRunCase, solver: SolverIdentity, root: Path,
                             options: KQCircuitsSolveOptions) -> Tuple[str, ...]:
         primary = artifact_path(root, case.primary_input_path)
         # solver_identity resolves the native binary, avoiding launcher/MPI ambiguity.
@@ -143,19 +141,18 @@ class KQCircuitsCalibrationBackend:
     def supported_refinement_axes(cls) -> Tuple[int, ...]:
         return cls.required_refinement_axes()
 
-    def validate_run(self, manifest: CalibrationRunManifest, *, qualification: bool):
-        if manifest.solver.name.rsplit(':', 1)[-1] != self.solver_name():
-            raise CalibrationError('KQCircuits backend received a different solver identity')
-        options_from_message(manifest.options)
-        if qualification and not manifest.solver.version:
+    @classmethod
+    def validate_qualification(cls, solver: SolverIdentity, cases: Sequence[SolverRunCase]):
+        if not solver.version:
             raise CalibrationError('KQCircuits qualification requires its recorded version')
 
-    def collect_result(self, case: CalibrationRunCase, checkpoint: CalibrationRunCheckpoint,
-                       pattern: CalibrationCase, root: Path, version: str, record: CalibrationCaseResult):
+    def collect_result(self, case: SolverRunCase, checkpoint: SolverRunCheckpoint, root: Path,
+                       solver: SolverIdentity, options: KQCircuitsSolveOptions, conductor_ids: Sequence[str],
+                       record: SolverRunCaseResult):
         try:
-            result = _collect(case, checkpoint, pattern, root, version)
-        except (CalibrationError, OSError, UnicodeError) as exc:
-            record.status = CalibrationCaseResult.INVALID_RESULT
+            result = _collect(case, checkpoint, root, solver.version, conductor_ids)
+        except (FieldSolverError, OSError, UnicodeError) as exc:
+            record.status = SolverRunCaseResult.INVALID_RESULT
             record.diagnostics.append(str(exc))
             return
         record.status = result.status
@@ -164,19 +161,8 @@ class KQCircuitsCalibrationBackend:
         record.diagnostics.extend(result.diagnostics)
         record.solver_statistics.CopyFrom(result.solver_statistics)
 
-    def verify_result(self, case: CalibrationRunCase, checkpoint: CalibrationRunCheckpoint,
-                      pattern: CalibrationCase, root: Path, record: CalibrationCaseResult, version: str):
-        try:
-            actual = _collect(case, checkpoint, pattern, root, version)
-        except (OSError, UnicodeError) as exc:
-            raise CalibrationError(f"Cannot verify KQCircuits case '{record.case_id}': {exc}") from exc
-        if (record.status != actual.status or record.primary_derivation != actual.primary_derivation
-                or record.evaluations != actual.evaluations or record.solver_statistics != actual.solver_statistics
-                or record.diagnostics != actual.diagnostics):
-            raise CalibrationError(f"Collected KQCircuits result '{record.case_id}' differs from its native evidence")
-
     def refinement_controls(self, measurement: 'QualificationMeasurement', axis: int) -> RefinementControls:
-        fixed = CalibrationSolveOptions()
+        fixed = SolverRunOptions()
         fixed.CopyFrom(measurement.run.manifest.options)
         fixed.ClearField('jobs')
         fixed.ClearField('solver_timeout_seconds')
@@ -208,7 +194,7 @@ class KQCircuitsCalibrationBackend:
         return RefinementControls(value, fixed, scene, True)
 
     @classmethod
-    def refinement_statistics(cls, record: CalibrationCaseResult) -> Any:
+    def refinement_statistics(cls, record: SolverRunCaseResult) -> Any:
         payload = Any()
         payload.Pack(_statistics(record.solver_statistics))
         return payload
@@ -259,5 +245,5 @@ class KQCircuitsCalibrationBackend:
         return messages
 
 
-def create_calibration_backend() -> KQCircuitsCalibrationBackend:
-    return KQCircuitsCalibrationBackend()
+def create_backend() -> KQCircuitsBackend:
+    return KQCircuitsBackend()

@@ -29,21 +29,24 @@ from pathlib import Path
 from types import SimpleNamespace
 import subprocess
 import sys
+from typing import Tuple
 
 import pytest
 from google.protobuf.any_pb2 import Any
 
 from kpex.plugin_api.v1.calibration import CalibrationError
-from kpex.plugin_api.v1.calibration_artifacts import read_message, write_message, artifact_reference
+from kpex.plugin_api.v1.field_solver import FieldSolverError
+from kpex.plugin_api.v1.artifacts import read_message, write_message, artifact_reference
 from kpex_protobuf.kpex.calibration.preparation_pb2 import CalibrationCase
-from kpex_protobuf.kpex.calibration.solving_pb2 import CalibrationRunCase, CalibrationRunCheckpoint, CalibrationCaseResult, CalibrationRunManifest
+from kpex_protobuf.kpex.calibration.solving_pb2 import CalibrationRunManifest
+from kpex_protobuf.kpex.result.solver_run_pb2 import SolverRunCase, SolverRunCaseResult, SolverRunCheckpoint
 from kpex_protobuf.kpex.calibration.qualification_pb2 import CalibrationRefinementAxis as Axis, CalibrationRefinementLevel
 from kpex_protobuf.kpex.result.capacitance_matrix_pb2 import CapacitanceDerivation as Derivation
-from kpex_protobuf.kpex.result.solver_execution_pb2 import SolverArtifactRole as Role
+from kpex_protobuf.kpex.result.solver_execution_pb2 import SolverArtifactRole as Role, SolverIdentity
 from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 from klayout_pex_plugins.kqcircuits.options import KQCircuitsSolveOptions, controls_message, options_message, options_from_message
 from klayout_pex_plugins.kqcircuits.protobuf.calibration_pb2 import CalibrationInput, CalibrationStatistics, CalibrationControls
-from klayout_pex_plugins.kqcircuits.calibration import KQCircuitsCalibrationBackend
+from klayout_pex_plugins.kqcircuits.field_solver import KQCircuitsBackend
 from klayout_pex_plugins.kqcircuits.results import read_matrix
 
 
@@ -74,12 +77,12 @@ def evidence(tmp_path: Path):
     log.write_text('MAIN: Version: 26.2-test (Rev: test)\n' + ''.join(
         f'ConstraintModesDriver: Mode {index} computed, doing some postprocessing\n' for index in (1, 2, 3))
         + 'MAIN: *** Elmer Solver: ALL DONE ***\n', encoding='utf-8')
-    case = CalibrationRunCase(case_id='example', primary_input_path=primary.relative_to(tmp_path).as_posix(),
+    case = SolverRunCase(case_id='example', primary_input_path=primary.relative_to(tmp_path).as_posix(),
                               log_path=log.relative_to(tmp_path).as_posix())
     case.inputs.extend(artifact_reference(path, tmp_path) for path in (primary, receipt_path, *mesh_paths))
     ref = artifact_reference(matrix, tmp_path)
     case.outputs.add(path=ref.path, role=Role.NUMERICAL_REPORT, required=True)
-    checkpoint = CalibrationRunCheckpoint(case_id='example', log=artifact_reference(log, tmp_path))
+    checkpoint = SolverRunCheckpoint(case_id='example', log=artifact_reference(log, tmp_path))
     checkpoint.outputs.add(artifact=ref, role=Role.NUMERICAL_REPORT)
     pattern = CalibrationCase(id='example')
     pattern.measurement.conductor_order.extend(['A', 'B'])
@@ -87,28 +90,41 @@ def evidence(tmp_path: Path):
     return tmp_path, case, checkpoint, pattern
 
 
-def collect(evidence) -> CalibrationCaseResult:
+CONDUCTORS = ('A', 'B', 'subs')
+
+
+def collect(evidence, conductor_ids: Tuple[str, ...] = CONDUCTORS) -> SolverRunCaseResult:
     root, case, checkpoint, pattern = evidence
-    record = CalibrationCaseResult(case_id=case.case_id)
-    KQCircuitsCalibrationBackend().collect_result(case, checkpoint, pattern, root, '26.2-test', record)
+    record = SolverRunCaseResult(case_id=case.case_id)
+    KQCircuitsBackend().collect_result(case, checkpoint, root, SolverIdentity(name='kqcircuits', version='26.2-test'),
+                                       KQCircuitsSolveOptions(), conductor_ids, record)
     return record
 
 
-def test_collect_unsymmetrized_reactions_and_verify_offline(evidence):
-    root, case, checkpoint, pattern = evidence
+def test_collect_unsymmetrized_reactions_offline(evidence):
     result = collect(evidence)
-    assert result.status == CalibrationCaseResult.COLLECTED, result.diagnostics
+    assert result.status == SolverRunCaseResult.COLLECTED, result.diagnostics
     assert result.primary_derivation == Derivation.DISCRETE_REACTION
     assert len(result.evaluations) == 1
     assert 'cannot qualify' in result.diagnostics[0]
-    matrix = result.evaluations[0].measured_matrix
-    for row, expected in zip(matrix.rows, ([3e-15, -2e-15], [-2e-15, 5e-15]), strict=True):
+    # The consumer selects grounded conductors from the matrix of all conductors.
+    evaluation, = result.evaluations
+    assert not evaluation.HasField('measured_matrix')
+    matrix = evaluation.native_matrix
+    assert list(matrix.conductor_ids) == list(CONDUCTORS)
+    for row, expected in zip(matrix.rows, ([3e-15, -2e-15, -1e-15], [-2e-15, 5e-15, -3e-15],
+                                           [-1e-15, -3e-15, 4e-15]), strict=True):
         assert list(row.values) == pytest.approx(expected, rel=1e-14, abs=0)
-    backend = KQCircuitsCalibrationBackend()
-    backend.verify_result(case, checkpoint, pattern, root, result, '26.2-test')
-    result.evaluations[0].measured_matrix.rows[0].values[1] *= 2
-    with pytest.raises(CalibrationError, match='differs from its native evidence'):
-        backend.verify_result(case, checkpoint, pattern, root, result, '26.2-test')
+    assert collect(evidence) == result
+
+
+# A missing, unknown or repeated identity would mislabel or drop a matrix axis.
+@pytest.mark.parametrize('conductor_ids', [('A', 'B'), (*CONDUCTORS, 'C'), ('A', 'B', 'B', 'subs')])
+def test_collection_requires_exactly_the_requested_conductors(evidence, conductor_ids: Tuple[str, ...]):
+    result = collect(evidence, conductor_ids)
+    assert result.status == SolverRunCaseResult.INVALID_RESULT
+    assert 'exactly the conductors of the case' in result.diagnostics[0]
+    assert not result.evaluations
 
 
 @pytest.mark.parametrize('defect', ['missing-mode', 'nonconverged', 'unfinished', 'version', 'mesh', 'missing-output', 'duplicate-terminal'])
@@ -130,7 +146,7 @@ def test_incomplete_execution_is_not_collected(evidence, defect: str):
         write_message(path, data, replace=True)
     log.write_text(text, encoding='utf-8')
     result = collect(evidence)
-    assert result.status == CalibrationCaseResult.INVALID_RESULT
+    assert result.status == SolverRunCaseResult.INVALID_RESULT
     assert result.diagnostics and not result.evaluations
 
 
@@ -147,7 +163,7 @@ def test_native_input_must_match_saved_experiment(evidence, before: str, after: 
     text = path.read_text(encoding='utf-8')
     assert before in text
     path.write_text(text.replace(before, after), encoding='utf-8')
-    assert collect(evidence).status == CalibrationCaseResult.INVALID_RESULT
+    assert collect(evidence).status == SolverRunCaseResult.INVALID_RESULT
 
 
 @pytest.mark.parametrize('name,value', [
@@ -159,7 +175,7 @@ def test_native_input_must_match_saved_experiment(evidence, before: str, after: 
     ('mesh_size_max_um', 0.5), ('outer_boundary', 0), ('outer_boundary', 30.0),
 ])
 def test_controls_reject_invalid_values_before_meshing(name: str, value):
-    with pytest.raises(CalibrationError):
+    with pytest.raises(FieldSolverError):
         replace(KQCircuitsSolveOptions(), **{name: value})
 
 
@@ -167,7 +183,7 @@ def test_controls_reject_invalid_values_before_meshing(name: str, value):
 def test_controls_roundtrip_at_supported_orders(order: int):
     options = KQCircuitsSolveOptions(polynomial_order=order, mesh_scale=0.5, linear_solver_max_iterations=2**31-1)
     assert options_from_message(options_message(options)) == options
-    with pytest.raises(CalibrationError):
+    with pytest.raises(FieldSolverError):
         controls_message(Any())
 
 
@@ -176,7 +192,7 @@ def test_cold_backend_and_saved_controls_need_no_native_libraries(tmp_path: Path
     code = """
 import sys
 from pathlib import Path
-from kpex.plugin_api.v1.calibration_artifacts import read_message
+from kpex.plugin_api.v1.artifacts import read_message
 from kpex.calibration.backend import calibration_backend
 from kpex_protobuf.kpex.calibration.solving_pb2 import CalibrationRunManifest
 from klayout_pex_plugins.kqcircuits.protobuf.calibration_pb2 import CalibrationControls
@@ -196,7 +212,7 @@ def test_refinement_pins_mesh_and_changes_exactly_one_control(evidence):
                            preparation=SimpleNamespace(domain_margin_grid=20))
     measurement = SimpleNamespace(run=run, pattern=pattern, scene=PEX25DScene(),
                                   solver_inputs=tuple((item.path, item.sha256) for item in case.inputs))
-    backend = KQCircuitsCalibrationBackend()
+    backend = KQCircuitsBackend()
     assert backend.refinement_controls(measurement, Axis.INITIAL_MESH_SIZE).parameter_value == 1
     invariants = backend.refinement_inputs(measurement, Axis.LINEAR_SOLVER_TOLERANCE)
     assert len(invariants) == 8
@@ -221,7 +237,7 @@ def test_mesh_refinement_needs_increasing_actual_tetrahedron_counts():
     levels = [CalibrationRefinementLevel(parameter_value=size) for size in (2, 1, 0.5)]
     for level, count in zip(levels, (10, 20, 40)):
         level.solver_statistics.Pack(CalibrationStatistics(mesh_tetrahedra=count))
-    backend = KQCircuitsCalibrationBackend()
+    backend = KQCircuitsBackend()
     assert not backend.refinement_diagnostics(Axis.INITIAL_MESH_SIZE, levels)
     levels[-1].solver_statistics.Pack(CalibrationStatistics(mesh_tetrahedra=20))
     assert 'strictly increase' in ' '.join(backend.refinement_diagnostics(Axis.INITIAL_MESH_SIZE, levels))
@@ -232,11 +248,12 @@ def test_mesh_refinement_needs_increasing_actual_tetrahedron_counts():
 def test_directed_matrix_and_nonzero_exterior_residue_are_preserved(tmp_path: Path):
     path = tmp_path / 'capacitance.dat'
     path.write_text('1e-20 2e-15 1e-15\n2.2e-15 0 3e-15\n1.1e-15 3e-15 -1e-20\n', encoding='utf-8')
-    native, measured = read_matrix(path, {1:'A', 2:'B', 3:'subs'}, ['B', 'A'], 'subs')
+    # The requested identities are a set; the native order is the terminal order.
+    native = read_matrix(path, {1:'A', 2:'B', 3:'subs'}, ['subs', 'B', 'A'])
+    assert list(native.conductor_ids) == ['A', 'B', 'subs']
     assert native.rows[0].values[1] == -2e-15
     assert native.rows[1].values[0] == -2.2e-15
-    assert measured.rows[1].values[1] == pytest.approx(3e-15+1e-20, rel=1e-14, abs=0)
-    assert list(measured.conductor_ids) == ['B', 'A']
+    assert native.rows[0].values[0] == pytest.approx(3e-15+1e-20, rel=1e-14, abs=0)
 
 
 @pytest.mark.parametrize('contents', ['', '0 1\n1 0\n', '0 1 2\n1 0\n2 1 0',
@@ -244,5 +261,5 @@ def test_directed_matrix_and_nonzero_exterior_residue_are_preserved(tmp_path: Pa
 def test_malformed_or_overflowed_native_matrix_is_rejected(tmp_path: Path, contents: str):
     path = tmp_path / 'capacitance.dat'
     path.write_text(contents, encoding='utf-8')
-    with pytest.raises(CalibrationError):
-        read_matrix(path, {1:'A', 2:'B', 3:'subs'}, ['A','B'], 'subs')
+    with pytest.raises(FieldSolverError):
+        read_matrix(path, {1:'A', 2:'B', 3:'subs'}, ['A', 'B', 'subs'])

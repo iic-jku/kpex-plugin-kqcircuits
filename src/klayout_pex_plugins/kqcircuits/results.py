@@ -25,25 +25,28 @@
 """Read unsymmetrized Elmer lumped coefficients without altering directed evidence."""
 
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Collection, Dict
 
 import numpy as np
 
-from kpex.plugin_api.v1.calibration import CalibrationError
+from kpex.plugin_api.v1.field_solver import FieldSolverError
 from kpex_protobuf.kpex.result.capacitance_matrix_pb2 import (
     MaxwellCapacitanceMatrix as Matrix, ElectrostaticBoundaryConditions as Boundary,
 )
 
 
-def read_matrix(path: Path, terminals: Dict[int, str], conductor_order: List[str], ground: str
-                ) -> Tuple[Matrix, Matrix]:
+def read_matrix(path: Path, terminals: Dict[int, str], conductor_ids: Collection[str]) -> Matrix:
+    """Return the native matrix of all conductors, one excitation per row in terminal order.
+
+    The terminals must identify exactly conductor_ids, all conductors of the case.
+    """
     count = len(terminals)
     names = [terminals[index] for index in sorted(terminals)]
     if (count < 2 or sorted(terminals) != list(range(1, count + 1))
             or any(not name for name in names) or len(set(names)) != count
-            or not conductor_order or len(set(conductor_order)) != len(conductor_order)
-            or ground in conductor_order or set(names) != set(conductor_order) | {ground}):
-        raise CalibrationError('KQCircuits requires distinct, contiguous terminal indices and an explicit ground')
+            or len(set(conductor_ids)) != len(conductor_ids) or set(names) != set(conductor_ids)):
+        raise FieldSolverError('KQCircuits requires distinct, contiguous terminal indices '
+                               'of exactly the conductors of the case')
     try:
         rows = [[float(token.replace('D', 'E').replace('d', 'e')) for token in line.split()]
                 for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
@@ -61,7 +64,7 @@ def read_matrix(path: Path, terminals: Dict[int, str], conductor_order: List[str
             values = -lumped
             np.fill_diagonal(values, np.sum(lumped, axis=1))
     except (OSError, UnicodeError, ValueError, ArithmeticError) as exc:
-        raise CalibrationError(f"Cannot read KQCircuits/Elmer capacitance matrix '{path}': {exc}") from exc
+        raise FieldSolverError(f"Cannot read KQCircuits/Elmer capacitance matrix '{path}': {exc}") from exc
     native = Matrix(unit=Matrix.FARAD, conductor_ids=names,
                     native_labels=[f'excitation_{index}' for index in sorted(terminals)],
                     conductor_selection=Matrix.ALL_CONDUCTORS,
@@ -69,14 +72,4 @@ def read_matrix(path: Path, terminals: Dict[int, str], conductor_order: List[str
     native.boundary_conditions.outer_boundary = Boundary.ZERO_NORMAL_FLUX
     for row in values:
         native.rows.add(values=row)
-    measured = Matrix()
-    measured.CopyFrom(native)
-    measured.conductor_selection = Matrix.GROUNDED_PRINCIPAL_SUBMATRIX
-    measured.conductor_ids[:] = conductor_order
-    measured.grounded_conductor_ids.append(ground)
-    indices = [names.index(name) for name in conductor_order]
-    measured.native_labels[:] = [native.native_labels[index] for index in indices]
-    del measured.rows[:]
-    for row in values[np.ix_(indices, indices)]:
-        measured.rows.add(values=row)
-    return native, measured
+    return native
