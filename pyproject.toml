@@ -23,8 +23,8 @@ issues = "https://github.com/iic-jku/kpex-plugin-kqcircuits/issues"
 [project.entry-points."klayout_pex.exporters.v1"]
 kqcircuits = "klayout_pex_plugins.kqcircuits:create_exporter"
 
-[project.entry-points."kpex.calibration_backends.v1"]
-kqcircuits = "klayout_pex_plugins.kqcircuits.calibration:create_calibration_backend"
+[project.entry-points."kpex.field_solvers.v1"]
+kqcircuits = "klayout_pex_plugins.kqcircuits.field_solver:create_backend"
 
 [project.entry-points."kpex.protobuf_messages.v1"]
 "kpex.kqcircuits.CalibrationControls" = "klayout_pex_plugins.kqcircuits.protobuf.calibration_pb2:CalibrationControls"

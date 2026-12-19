@@ -36,9 +36,9 @@ from typing import Dict, List, Tuple
 from packaging.version import Version, InvalidVersion
 
 from kpex.common.solver_runner import run_solver, SolverExecutionError
-from kpex.plugin_api.v1.calibration import CalibrationError
-from kpex.plugin_api.v1.calibration_artifacts import sha256_file, write_message
-from kpex_protobuf.kpex.calibration.solving_pb2 import CalibrationRunCase
+from kpex.plugin_api.v1.field_solver import FieldSolverError
+from kpex.plugin_api.v1.artifacts import sha256_file, write_message
+from kpex_protobuf.kpex.result.solver_run_pb2 import SolverRunCase
 from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 from kpex_protobuf.kpex.result.solver_execution_pb2 import SolverIdentity, SolverArtifactRole as Role
 from .options import KQCircuitsSolveOptions, controls_message, options_message
@@ -51,17 +51,17 @@ NATIVE_LOG_LEVEL = 10
 def solver_identity(executable: str) -> SolverIdentity:
     located = shutil.which(executable)
     if located is None:
-        raise CalibrationError(f"Elmer executable '{executable}' was not found")
+        raise FieldSolverError(f"Elmer executable '{executable}' was not found")
     path = Path(located).resolve()
     digest = sha256_file(path)
     try:
         result = subprocess.run([str(path), '--version'], capture_output=True, text=True,
                                 encoding='utf-8', errors='replace', timeout=20)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise CalibrationError(f"Cannot identify Elmer executable '{path}': {exc}") from exc
+        raise FieldSolverError(f"Cannot identify Elmer executable '{path}': {exc}") from exc
     versions = re.findall(r'^MAIN:\s+Version:\s*(\S+)', result.stdout + result.stderr, re.MULTILINE)
     if result.returncode or len(versions) != 1 or sha256_file(path) != digest:
-        raise CalibrationError(f'Elmer version detection failed or its executable changed: {result.stderr}')
+        raise FieldSolverError(f'Elmer version detection failed or its executable changed: {result.stderr}')
     return SolverIdentity(name='kqcircuits', version=versions[0], executable_path=str(path),
                           executable_sha256=digest, operating_system=platform.system(),
                           architecture=platform.machine(), operating_system_release=platform.release())
@@ -77,7 +77,7 @@ def mesh_statistics(directory: Path) -> CalibrationStatistics:
         if min(nodes, elements, tetrahedra) <= 0 or boundaries < 0 or len(kinds) != count:
             raise ValueError('invalid native mesh counts')
     except (OSError, UnicodeError, ValueError, IndexError) as exc:
-        raise CalibrationError(f"Cannot read Elmer mesh statistics '{directory}': {exc}") from exc
+        raise FieldSolverError(f"Cannot read Elmer mesh statistics '{directory}': {exc}") from exc
     return CalibrationStatistics(mesh_nodes=nodes, mesh_tetrahedra=tetrahedra)
 
 
@@ -86,10 +86,10 @@ def _python_probe(executable: str, expression: str) -> str:
         result = subprocess.run([executable, '-c', expression], capture_output=True, text=True,
                                 encoding='utf-8', errors='replace', timeout=20)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise CalibrationError(f'Cannot inspect KQCircuits Python environment: {exc}') from exc
+        raise FieldSolverError(f'Cannot inspect KQCircuits Python environment: {exc}') from exc
     value = result.stdout.strip()
     if result.returncode or not value or len(value.splitlines()) != 1:
-        raise CalibrationError(f'Cannot inspect KQCircuits Python environment: {result.stderr or value}')
+        raise FieldSolverError(f'Cannot inspect KQCircuits Python environment: {result.stderr or value}')
     return value
 
 
@@ -99,7 +99,12 @@ def _prepare_command(arguments: Tuple[str, ...], log: Path, cwd: Path, options: 
         run_solver(arguments, str(log), name='KQCircuits preparation', cwd=str(cwd),
                    timeout_seconds=options.solver_timeout_seconds, env=environment)
     except SolverExecutionError as exc:
-        raise CalibrationError(f'KQCircuits preparation failed; see {log}: {exc}') from exc
+        raise FieldSolverError(f'KQCircuits preparation failed; see {log}: {exc}') from exc
+
+
+def prepared_conductor_ids(metadata: CalibrationInput) -> List[str]:
+    """The conductors of the native matrix, in the order of its capacitance bodies."""
+    return [terminal.conductor_id for terminal in sorted(metadata.terminals, key=lambda terminal: terminal.index)]
 
 
 def check_deck(primary: Path, metadata: CalibrationInput):
@@ -121,13 +126,13 @@ def check_deck(primary: Path, metadata: CalibrationInput):
         except ValueError:
             equal = False
         if not equal:
-            raise CalibrationError(f'Elmer input differs from recorded {key}')
+            raise FieldSolverError(f'Elmer input differs from recorded {key}')
     for setting in ('Constraint Modes Matrix Symmetric = False',
                     'Calculate Capacitance Matrix = True',
                     'Linear System Abort Not Converged = Logical True',
                     'Procedure = "StatElecSolveVec" "StatElecSolver"'):
         if text.count(setting) != 1:
-            raise CalibrationError(f'Elmer input must declare {setting}')
+            raise FieldSolverError(f'Elmer input must declare {setting}')
     blocks = re.findall(r'^Boundary Condition \d+\s*\n(.*?)^End\s*$', text, re.MULTILINE | re.DOTALL)
     actual = []
     for block in blocks:
@@ -135,48 +140,48 @@ def check_deck(primary: Path, metadata: CalibrationInput):
         indices = re.findall(r'Capacitance Body = (?:Integer )?(\d+)', block)
         if indices:
             if len(names) != 1 or len(indices) != 1:
-                raise CalibrationError('Elmer terminal boundary mapping is ambiguous')
+                raise FieldSolverError('Elmer terminal boundary mapping is ambiguous')
             actual.append((int(indices[0]), names[0]))
     expected_terminals = [(terminal.index, terminal.boundary_name) for terminal in metadata.terminals]
     if (len(set(expected_terminals)) != len(expected_terminals)
             or sorted(actual) != sorted(expected_terminals)):
-        raise CalibrationError('Elmer input terminal boundaries differ from the saved mapping')
+        raise FieldSolverError('Elmer input terminal boundaries differ from the saved mapping')
     if re.search(r'^\s*Potential\s*=|Electric Infinity', text, re.MULTILINE | re.IGNORECASE):
-        raise CalibrationError('Elmer calibration requires explicit excitation of every conductor and zero exterior flux')
+        raise FieldSolverError('Elmer calibration requires explicit excitation of every conductor and zero exterior flux')
     if (text.count(f'INCLUDE {metadata.mesh_directory}/mesh.names') != 1
             or text.count(f'Mesh DB "." "{metadata.mesh_directory}"') != 1
             or text.count('Capacitance Matrix Filename = ../../postpro/capacitance.dat') != 1):
-        raise CalibrationError('Elmer input mesh or output path differs from the declared artifacts')
+        raise FieldSolverError('Elmer input mesh or output path differs from the declared artifacts')
 
 
 def options_from_input(metadata: CalibrationInput) -> KQCircuitsSolveOptions:
-    from kpex_protobuf.kpex.calibration.solving_pb2 import CalibrationSolveOptions
+    from kpex_protobuf.kpex.result.solver_run_pb2 import SolverRunOptions
     from .options import options_from_message
-    message = CalibrationSolveOptions(jobs=1, threads_per_job=1, solver_timeout_seconds=1)
+    message = SolverRunOptions(jobs=1, threads_per_job=1, solver_timeout_seconds=1)
     message.solver_controls.Pack(metadata.controls)
     return options_from_message(message)
 
 
 def prepare_case(scene: PEX25DScene, directory: Path, options: KQCircuitsSolveOptions,
-                 case: CalibrationRunCase) -> Tuple[List[Path], Path]:
+                 case: SolverRunCase) -> Tuple[List[Path], Path]:
     from .exporter import KQCircuitsSceneExporter, simulation_name
     from .model import build_model, side_contacts
     python = shutil.which(os.environ.get('KQCIRCUITS_PYTHON', sys.executable))
     grid = shutil.which('ElmerGrid')
     if python is None or grid is None:
-        raise CalibrationError('KQCircuits preparation needs its Python environment and ElmerGrid on PATH')
+        raise FieldSolverError('KQCircuits preparation needs its Python environment and ElmerGrid on PATH')
     kqc_version = _python_probe(python, 'from importlib.metadata import version; print(version("kqcircuits"))')
     try:
         if Version(kqc_version) < Version('4.9.20'):
-            raise CalibrationError('KQCircuits 4.9.20 or later is required')
+            raise FieldSolverError('KQCircuits 4.9.20 or later is required')
     except InvalidVersion as exc:
-        raise CalibrationError(f'Invalid KQCircuits version: {kqc_version}') from exc
+        raise FieldSolverError(f'Invalid KQCircuits version: {kqc_version}') from exc
     gmsh_version = _python_probe(python, 'import gmsh; print(gmsh.__version__)')
     grid_hash = sha256_file(Path(grid))
     model = build_model(scene, 8)
     ground = [item for item in model.excitations if item.number == 0]
     if len(ground) != 1:
-        raise CalibrationError('KQCircuits calibration needs one explicit finite reference conductor')
+        raise FieldSolverError('KQCircuits calibration needs one explicit finite reference conductor')
     size = options.mesh_size_sidewall_um * options.mesh_scale
     mesh = {f'{conductor}&{dielectric}': [size, size, 0.5]
             for conductor, dielectric in side_contacts(model)}
@@ -200,10 +205,10 @@ def prepare_case(scene: PEX25DScene, directory: Path, options: KQCircuitsSolveOp
     _prepare_command((python, 'scripts/run.py', f'{name}.json', '--skip-elmer', '--skip-paraview', '-q'),
                      directory / 'mesh.log', native, options, environment)
     if sha256_file(Path(grid)) != grid_hash:
-        raise CalibrationError('ElmerGrid changed during preparation')
+        raise FieldSolverError('ElmerGrid changed during preparation')
     original = (native / name / f'{name}.sif').read_text(encoding='utf-8')
     if original.count('  Potential = 0.0') != 1 or original.count('  Calculate Capacitance Matrix = True') != 1:
-        raise CalibrationError('Unsupported KQCircuits Elmer deck: expected one ground and one capacitance solver')
+        raise FieldSolverError('Unsupported KQCircuits Elmer deck: expected one ground and one capacitance solver')
     last_index = max(item.number for item in model.excitations) + 1
     text = original.replace('  Potential = 0.0', f'  Capacitance Body = {last_index}')
     text = text.replace('  Calculate Capacitance Matrix = True',
@@ -211,7 +216,7 @@ def prepare_case(scene: PEX25DScene, directory: Path, options: KQCircuitsSolveOp
     text = text.replace(f'{name}/capacitance.dat', '../../postpro/capacitance.dat')
     text, log_settings = re.subn(r'Max Output Level = \d+', f'Max Output Level = {NATIVE_LOG_LEVEL}', text)
     if log_settings != 1:
-        raise CalibrationError('Elmer input must declare exactly one log verbosity')
+        raise FieldSolverError('Elmer input must declare exactly one log verbosity')
     primary = native / 'run.sif'
     primary.write_text(text, encoding='utf-8')
     metadata = CalibrationInput(controls=controls_message(options_message(options).solver_controls),
@@ -223,6 +228,7 @@ def prepare_case(scene: PEX25DScene, directory: Path, options: KQCircuitsSolveOp
                                conductor_id=item.solver_name, boundary_name=f'excitation_{item.number}_boundary')
     metadata.terminals.sort(key=lambda terminal: terminal.index)
     check_deck(primary, metadata)
+    case.conductor_ids.extend(prepared_conductor_ids(metadata))
     receipt = write_message(native / 'calibration-input.pb.json', metadata)
     (directory.parent / 'postpro').mkdir()
     case.outputs.add(path=f'cases/{case.case_id}/postpro/capacitance.dat', role=Role.NUMERICAL_REPORT, required=True)

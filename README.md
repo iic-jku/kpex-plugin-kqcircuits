@@ -191,8 +191,8 @@ environment with `kpex>=0.13.0` to avoid registering the same exporters twice.
 
 ## Calibration runs
 
-The calibration backend requires `kpex 0.14.0` and `kpex-plugin-kqcircuits 0.4.0`
-(or the corresponding development sources until published). Install KQCircuits
+The field-solver backend, registered as `kqcircuits` in `kpex.field_solvers.v1`,
+requires the KPEX development sources until the next KPEX release. Install KQCircuits
 `4.9.20` or later and Gmsh in the Python environment used for export, and make
 `ElmerGrid` and `ElmerSolver` available on `PATH`. `KQCIRCUITS_PYTHON` can select
 a separate Python interpreter for KQCircuits.
@@ -227,7 +227,8 @@ kpex calibrate collect --manifest overlap-kqcircuits/manifest.json \
 - The finite exterior has zero normal flux; every conductor, including the reference conductor, is excited in turn
 
 Elmer's unsymmetrized lumped coefficients are converted to a Maxwell capacitance
-matrix, preserving directed entries and signed numerical residues. The saved
+matrix of all conductors, the reference included, preserving directed entries and
+signed numerical residues. Calibration selects the measured submatrix. The saved
 `DISCRETE_REACTION` derivation identifies charges obtained from the assembled
 finite-element equations. Those reactions can closely agree with a field-energy
 matrix without independently checking the electric-field integration at conductor
