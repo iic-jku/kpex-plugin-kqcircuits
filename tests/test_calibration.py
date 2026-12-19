@@ -94,12 +94,33 @@ def evidence(tmp_path: Path):
 CONDUCTORS = ('A', 'B', 'subs')
 
 
-def collect(evidence, conductor_ids: Tuple[str, ...] = CONDUCTORS) -> SolverRunCaseResult:
+def collect(evidence, conductor_ids: Tuple[str, ...] = CONDUCTORS,
+            options: KQCircuitsSolveOptions = KQCircuitsSolveOptions()) -> SolverRunCaseResult:
     root, case, checkpoint, pattern = evidence
     record = SolverRunCaseResult(case_id=case.case_id)
     KQCircuitsBackend().collect_result(case, checkpoint, root, SolverIdentity(name='kqcircuits', version='26.2-test'),
-                                       KQCircuitsSolveOptions(), conductor_ids, record)
+                                       options, conductor_ids, record)
     return record
+
+
+# Collection without qualification must not attribute a matrix to other numerical controls
+# than those of its preparation. The polynomial order is part of the deck, the mesh scale only
+# of the receipt. Scheduling options are no numerical controls and may differ between runs.
+@pytest.mark.parametrize('options, collected', [
+    (KQCircuitsSolveOptions(), True),
+    (KQCircuitsSolveOptions(threads_per_job=2, solver_timeout_seconds=7), True),
+    (KQCircuitsSolveOptions(polynomial_order=3), False),
+    (KQCircuitsSolveOptions(mesh_scale=.5), False),
+])
+def test_collection_requires_the_prepared_numerical_controls(evidence, options: KQCircuitsSolveOptions,
+                                                            collected: bool):
+    result = collect(evidence, options=options)
+    if collected:
+        assert result.status == SolverRunCaseResult.COLLECTED, result.diagnostics
+    else:
+        assert result.status == SolverRunCaseResult.INVALID_RESULT
+        assert 'other numerical controls than requested' in result.diagnostics[0]
+        assert not result.evaluations
 
 
 def test_collect_unsymmetrized_reactions_offline(evidence):

@@ -42,7 +42,7 @@ from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 from kpex_protobuf.kpex.result.capacitance_matrix_pb2 import CapacitanceDerivation as Derivation
 from kpex_protobuf.kpex.result.solver_execution_pb2 import SolverIdentity
 from .options import KQCircuitsSolveOptions, controls_message, options_message, options_from_message
-from .protobuf.calibration_pb2 import CalibrationInput, CalibrationStatistics
+from .protobuf.calibration_pb2 import CalibrationControls, CalibrationInput, CalibrationStatistics
 from .results import read_matrix
 from .execution import check_deck, mesh_statistics
 
@@ -61,12 +61,15 @@ def _statistics(payload: Any) -> CalibrationStatistics:
 
 
 def _collect(case: SolverRunCase, checkpoint: SolverRunCheckpoint, root: Path, version: str,
-             conductor_ids: Sequence[str]) -> SolverRunCaseResult:
+             controls: CalibrationControls, conductor_ids: Sequence[str]) -> SolverRunCaseResult:
     primary = artifact_path(root, case.primary_input_path)
     metadata_path = primary.with_name('calibration-input.pb.json')
     if metadata_path.relative_to(root).as_posix() not in {item.path for item in case.inputs}:
         raise FieldSolverError('KQCircuits terminal mapping is absent from the saved inputs')
     metadata = read_message(metadata_path, CalibrationInput())
+    if metadata.controls != controls:
+        # Scheduling options lie outside the controls and may differ between runs.
+        raise FieldSolverError('KQCircuits input was prepared with other numerical controls than requested')
     check_deck(primary, metadata)
     terminals = {terminal.index: terminal.conductor_id for terminal in metadata.terminals}
     if len(terminals) != len(metadata.terminals):
@@ -149,8 +152,9 @@ class KQCircuitsBackend:
     def collect_result(self, case: SolverRunCase, checkpoint: SolverRunCheckpoint, root: Path,
                        solver: SolverIdentity, options: KQCircuitsSolveOptions, conductor_ids: Sequence[str],
                        record: SolverRunCaseResult):
+        controls = controls_message(options_message(options).solver_controls)
         try:
-            result = _collect(case, checkpoint, root, solver.version, conductor_ids)
+            result = _collect(case, checkpoint, root, solver.version, controls, conductor_ids)
         except (FieldSolverError, OSError, UnicodeError) as exc:
             record.status = SolverRunCaseResult.INVALID_RESULT
             record.diagnostics.append(str(exc))
