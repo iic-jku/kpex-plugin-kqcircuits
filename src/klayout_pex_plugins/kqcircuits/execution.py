@@ -102,6 +102,11 @@ def _prepare_command(arguments: Tuple[str, ...], log: Path, cwd: Path, options: 
         raise FieldSolverError(f'KQCircuits preparation failed; see {log}: {exc}') from exc
 
 
+def prepared_conductor_ids(metadata: CalibrationInput) -> List[str]:
+    """The conductors of the native matrix, in the order of its capacitance bodies."""
+    return [terminal.conductor_id for terminal in sorted(metadata.terminals, key=lambda terminal: terminal.index)]
+
+
 def check_deck(primary: Path, metadata: CalibrationInput):
     """Check semantics as well as hashes before accepting saved native evidence."""
     options = options_from_input(metadata)
@@ -223,6 +228,7 @@ def prepare_case(scene: PEX25DScene, directory: Path, options: KQCircuitsSolveOp
                                conductor_id=item.solver_name, boundary_name=f'excitation_{item.number}_boundary')
     metadata.terminals.sort(key=lambda terminal: terminal.index)
     check_deck(primary, metadata)
+    case.conductor_ids.extend(prepared_conductor_ids(metadata))
     receipt = write_message(native / 'calibration-input.pb.json', metadata)
     (directory.parent / 'postpro').mkdir()
     case.outputs.add(path=f'cases/{case.case_id}/postpro/capacitance.dat', role=Role.NUMERICAL_REPORT, required=True)

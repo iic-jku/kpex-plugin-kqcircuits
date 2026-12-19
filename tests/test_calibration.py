@@ -47,6 +47,7 @@ from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 from klayout_pex_plugins.kqcircuits.options import KQCircuitsSolveOptions, controls_message, options_message, options_from_message
 from klayout_pex_plugins.kqcircuits.protobuf.calibration_pb2 import CalibrationInput, CalibrationStatistics, CalibrationControls
 from klayout_pex_plugins.kqcircuits.field_solver import KQCircuitsBackend
+from klayout_pex_plugins.kqcircuits.execution import prepared_conductor_ids
 from klayout_pex_plugins.kqcircuits.results import read_matrix
 
 
@@ -116,6 +117,20 @@ def test_collect_unsymmetrized_reactions_offline(evidence):
                                            [-1e-15, -3e-15, 4e-15]), strict=True):
         assert list(row.values) == pytest.approx(expected, rel=1e-14, abs=0)
     assert collect(evidence) == result
+
+
+def test_preparation_records_the_conductors_in_the_order_of_collection(evidence):
+    # KPEX checks the recorded conductors against the scene or the measurement before solving,
+    # and requires a native matrix of exactly those. Terminals out of index order must not
+    # change the order, which is that of the capacitance bodies.
+    root, case, _, _ = evidence
+    receipt = read_message(root / 'cases/example/inputs/Calibration_elmer/calibration-input.pb.json',
+                           CalibrationInput())
+    shuffled = CalibrationInput()
+    shuffled.terminals.extend(reversed(receipt.terminals))
+    recorded = prepared_conductor_ids(shuffled)
+    evaluation, = collect(evidence, tuple(recorded)).evaluations
+    assert list(evaluation.native_matrix.conductor_ids) == recorded == ['A', 'B', 'subs']
 
 
 # A missing, unknown or repeated identity would mislabel or drop a matrix axis.
