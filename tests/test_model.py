@@ -49,7 +49,7 @@ if TYPE_CHECKING:
     from kpex_protobuf.kpex.pex25d.pex25d_scene_pb2 import PEX25DScene
 
 from kpex import pex25d
-from kpex.plugin_api.v1 import ExportError
+from kpex.plugin_api.v1 import ExportError, SolidKind, occupied_scene_solids
 from kpex_protobuf.kpex.pex25d import pex25d_scene_pb2
 from klayout_pex_plugins.kqcircuits.model import (
     Prism, SimulationModel, build_model, geometry_perimeter, side_contacts, touch_from_side,
@@ -272,6 +272,34 @@ def test_domain_box_never_cuts_a_solid(scene_path: Path, tmp_path: Path):
     assert sum(found.values()) == BOX_FIELD * 4500
     assert found['imd'] == BOX_FIELD * 1500 - 2 * 500_000 * 400   # minus met2 of A and F
     assert found['air'] == BOX_FIELD * 600                          # only below the ground plane
+
+
+def test_sliver_that_the_grid_rounds_away_has_no_layer(scene_path: Path):
+    # The contact G of the ground net lies on the ground plane, but for its corner (428, 6), which
+    # reaches 0.0013 nm into the cutout below the sloped edge from (0, 7) to (3000, 0). KPEX keeps
+    # that sliver as a prism without a grid cross-section, and a GDS layer could not hold it.
+    text = scene_path.read_text(encoding='utf-8')
+    for old, new in [('GROUND_PLANE subs Z_OFFSETS -0.4 0.0\n',
+                      'GROUND_PLANE subs NET gnd Z_OFFSETS -0.4 0.0\n'
+                      'GROUND_CUTOUT subs OUTER 0 0 3.0 0 0 0.007\nMETAL gc Z_OFFSETS -0.4 0.0\n'),
+                     ('CONDUCTOR F FLOATING\n', 'CONDUCTOR F FLOATING\nCONDUCTOR G gnd\n'),
+                     ('BOX CONDUCTOR F LAYER met2 LL 2.0 1.5 UR 3.0 2.0\n',
+                      'BOX CONDUCTOR F LAYER met2 LL 2.0 1.5 UR 3.0 2.0\n'
+                      'BOX CONDUCTOR G LAYER gc LL 0.428 0.006 UR 1.0 0.1\n')]:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    scene = pex25d.resolve(pex25d.read_text(text.encode('utf-8')))
+    assert pex25d.validate(scene).num_errors == 0
+    (contact,) = [s for s in occupied_scene_solids(scene, field_margin_um=8.0).solids
+                  if s.solid.kind is SolidKind.CONDUCTOR and s.solid.conductor_region.layer == 'gc']
+    (sliver,) = contact.prisms
+    assert sliver.region.is_empty() and not sliver.footprint.is_empty()
+
+    model = build_model(scene)
+    assert [p.name for p in model.prisms if p.region.is_empty()] == []
+    assert [p.name for p in model.prisms if p.name.startswith('gc')] == []
+    assert [(e.number, e.solver_name) for e in model.excitations] == [
+        (0, 'gnd'), (1, 'neta'), (2, 'netb'), (3, 'F')]
 
 
 def material_at(model: SimulationModel, x: int, y: int, z: int) -> str:
