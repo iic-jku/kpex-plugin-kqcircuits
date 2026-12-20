@@ -62,8 +62,8 @@ script stops with the reason.
 
 ### Geometry
 
-The solids come from KPEX `scene_solids`, which the FasterCap export uses as well.
-Each is made of prisms, which are polygon regions between two heights:
+The solids come from KPEX `occupied_scene_solids`, which grows them as the FasterCap
+export does. Each is made of prisms, which are polygon regions between two heights:
 
 - Ground plane, metals and vias are `pec` conductors.
 - Simple dielectrics are bands across the domain.
@@ -71,20 +71,20 @@ Each is made of prisms, which are polygon regions between two heights:
   slab on the field.
 - The background fills the rest of the domain.
 
-The exporter applies the PEX25D occupancy rule itself: conductors first, then the
-dielectrics in the order of the resolved scene, so the innermost film wins. The
-prisms only touch, so the `KQCircuits` overlap rule never applies.
+KPEX also applies the PEX25D occupancy rule: conductors first, then the dielectrics
+in the order of the resolved scene, so the innermost film wins. The prisms only
+touch, so the `KQCircuits` overlap rule never applies. The exporter merges the
+conductor prisms per layer and excitation.
 
-The model spans the scene domain laterally. Vertically it reaches from the lower
-of the domain bottom and the ground plane bottom to the domain top. A scene needs
-a ground plane and a background dielectric. Conductors outside the domain are
-rejected.
+The model spans the scene domain laterally. Vertically it encloses every solid
+and the domain, so a domain never cuts a solid. A scene needs a ground plane and
+a background dielectric. Conductors outside the domain are rejected.
 
 A scene without `DOMAIN_BOX` or `DOMAIN_MARGIN` gets the `field_margin_um`
 option, 8 µm by default as for FasterCap, around its finite geometry. It is
-rounded up to whole grid units and applied like a `DOMAIN_MARGIN`: on both sides
-in X and Y, and in Z only upward from the top of the ground plane. A scene without finite geometry then has
-nothing to bound and is rejected.
+rounded up to whole grid units and applied on both sides in X and Y, and in Z
+only above the highest solid. A scene without finite geometry then has nothing
+to bound and is rejected.
 
 ### Electrical identity
 

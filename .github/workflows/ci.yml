@@ -72,11 +72,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: kpex-plugin-kqcircuits
-      - name: Checkout matching core calibration contracts
+      - name: Checkout matching core occupied scene solids
         uses: actions/checkout@v7
         with:
           repository: iic-jku/kpex
-          ref: 1289569759d16c68266a554f0d3f0aa13214f727
+          ref: a082ce81794f541c1fc67646f34195694c27c4b7
           path: kpex
       - uses: actions/setup-python@v7
         with:
@@ -126,11 +126,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: kpex-plugin-kqcircuits
-      - name: Checkout matching core calibration contracts
+      - name: Checkout matching core occupied scene solids
         uses: actions/checkout@v7
         with:
           repository: iic-jku/kpex
-          ref: 1289569759d16c68266a554f0d3f0aa13214f727
+          ref: a082ce81794f541c1fc67646f34195694c27c4b7
           path: kpex
       - uses: actions/setup-python@v7
         with:

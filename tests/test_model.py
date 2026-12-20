@@ -132,7 +132,7 @@ def test_conformal_film_on_the_ground_plane(scene: PEX25DScene):
 
 def test_conductor_outside_the_domain_is_rejected(scene: PEX25DScene):
     scene.domain.box.upper_right.x = 2500  # cuts conductor B (x 2000..3000)
-    with pytest.raises(ExportError, match="Conductor 'B' on 'met1' extends beyond the scene domain"):
+    with pytest.raises(ExportError, match="The conductor 'B' on 'met1' extends beyond the export field"):
         build_model(scene)
 
 
@@ -249,6 +249,29 @@ def test_domain_box_below_the_ground_plane(scene_path: Path, tmp_path: Path):
     assert side_contacts(model) == expected
     # The domain has no effect on the sidewall mesh size
     assert geometry_perimeter(model) == 10
+
+
+def test_domain_box_never_cuts_a_solid(scene_path: Path, tmp_path: Path):
+    # imd, the band from the bottom of met2 (z 2000) to that of met3 (3500), reaches 500 above the
+    # box top (3000). The model encloses it, as the Gmsh export does, instead of cutting it off.
+    text = scene_path.read_text(encoding='utf-8')
+    for old, new in [('METAL met2 Z_OFFSETS 2.0 2.4\n', 'METAL met2 Z_OFFSETS 2.0 2.4\nMETAL met3 Z_OFFSETS 3.5 3.9\n'),
+                     ('BETWEEN met1 met2\n', 'BETWEEN met1 met2\n'
+                      'DIELECTRIC_SIMPLE imd WRAPS ild PERMITTIVITY 3.0 BETWEEN met2 met3\n'),
+                     ('DOMAIN_MARGIN X 2.0 Y 2.0 Z 1.0', 'DOMAIN_BOX LL -1.0 -1.5 -1.0 UR 4.0 3.0 3.0')]:
+        assert text.count(old) == 1
+        text = text.replace(old, new)
+    path = tmp_path / 'band_above_domain_box.pex25d'
+    path.write_text(text, encoding='utf-8')
+    scene = pex25d.resolve(pex25d.read(str(path)))
+    assert pex25d.validate(scene).num_errors == 0
+
+    model = build_model(scene)
+    assert (model.zlow, model.zhigh) == (-1000, 3500)
+    found = volumes(model)
+    assert sum(found.values()) == BOX_FIELD * 4500
+    assert found['imd'] == BOX_FIELD * 1500 - 2 * 500_000 * 400   # minus met2 of A and F
+    assert found['air'] == BOX_FIELD * 600                          # only below the ground plane
 
 
 def material_at(model: SimulationModel, x: int, y: int, z: int) -> str:
