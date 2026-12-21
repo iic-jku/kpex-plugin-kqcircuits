@@ -24,11 +24,12 @@
 
 """Translate a resolved PEX25D scene into the disjoint prisms of a KQCircuits layered simulation.
 
-KPEX ``scene_solids`` grows the solids of the scene: vertical prisms, each a polygon region
-between two heights. The PEX25D occupancy rule gives conductors precedence over dielectrics, and
-dielectrics precedence in the order of the resolved scene (ascending wrap depth), so the innermost
-film wins. The background fills the rest of the domain. This module resolves that precedence
-itself, so KQCircuits receives prisms that only touch and never has to apply its own overlap rule.
+KPEX ``occupied_scene_solids`` grows the solids of the scene and applies the PEX25D occupancy
+rule: conductors take precedence over dielectrics, and dielectrics in the order of the resolved
+scene (ascending wrap depth), so the innermost film wins. The background fills the rest of the
+stack. KQCircuits thus receives prisms that only touch and never has to apply its own overlap rule.
+This module groups the conductor prisms by layer and excitation. It takes their cross-sections on
+the grid, leaving out a sliver that the grid rounds away.
 
 Coordinates stay in scene grid units; the GDS database unit is the grid.
 """
@@ -42,7 +43,8 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import klayout.db as kdb
 from kpex.plugin_api.v1 import (
-    ElectricalBody, ExportError, SceneSolids, SolidKind, scene_solids, solver_body_names,
+    ElectricalBody, ExportError, OccupiedPrism, OccupiedSceneSolids, OccupiedSolid, SolidKind,
+    occupied_scene_solids, solver_body_names,
 )
 from kpex_protobuf.kpex.pex25d import pex25d_scene_pb2
 
@@ -123,9 +125,6 @@ def geometry_perimeter(model: SimulationModel) -> Fraction:
     return 2 * (box.width() + box.height()) * model.grid
 
 
-Solid = Tuple[kdb.Region, int, int]
-
-
 class _Names:
     """Unique identifiers usable as KQCircuits layer and material names and in mesh-size patterns."""
 
@@ -148,6 +147,11 @@ DEFAULT_FIELD_MARGIN_UM = 8.0
 """Field margin of scenes without a domain, in µm; the default of the KPEX FasterCap exporter."""
 
 
+def grid_prisms(occupied: OccupiedSolid) -> Tuple[OccupiedPrism, ...]:
+    """The prisms whose cross-section the grid holds, as the GDS layers hold nothing finer."""
+    return tuple(prism for prism in occupied.prisms if not prism.region.is_empty())
+
+
 def build_model(scene: pex25d_scene_pb2.PEX25DScene,
                 field_margin_um: float = DEFAULT_FIELD_MARGIN_UM) -> SimulationModel:
     """Translate the scene; ``field_margin_um`` bounds it only if it declares no domain."""
@@ -166,66 +170,41 @@ class _ModelBuilder:
         if not scene.HasField('ground_plane'):
             raise ExportError('The scene declares no ground plane; the KQCircuits capacitance '
                               'simulation needs it as the reference conductor (excitation 0)')
-        if not scene.HasField('background'):
-            raise ExportError('The scene declares no background dielectric')
 
-        solids = scene_solids(scene, field_margin_um=self.field_margin_um)
-        zlow, zhigh = self.vertical_extent(solids)
-        field = kdb.Region(solids.field)
-        conductors, excitations = self.conductors(solids, field, zlow, zhigh)
+        occupied = occupied_scene_solids(scene, field_margin_um=self.field_margin_um)
+        conductors, excitations = self.conductors(occupied)
         geometry = kdb.Box()
-        for prism in conductors[1:]:
-            geometry += prism.region.bbox()
-        geometry += (field - conductors[0].region).bbox()  # the ground cutouts
-        conductor_solids = [(p.region, p.zlow, p.zhigh) for p in conductors]
+        ground = kdb.Region()
+        for solid in occupied.solids:
+            for prism in grid_prisms(solid):
+                if solid.solid.kind is SolidKind.GROUND_PLANE:
+                    ground += prism.region
+                elif solid.solid.kind is SolidKind.CONDUCTOR:
+                    geometry += prism.region.bbox()
+        geometry += (kdb.Region(occupied.field) - ground).bbox()  # the ground cutouts
 
         materials = _Names(RESERVED_MATERIALS)
         permittivities: Dict[str, float] = {}
-        dielectric_solids: List[Tuple[str, str, List[Solid]]] = []
-        for solid in solids.solids:
-            if solid.kind is SolidKind.DIELECTRIC:
-                material = materials.unique(solid.name)
-                permittivities[material] = solid.dielectric.permittivity
-                dielectric_solids.append((solid.name, material,
-                                          [(p.region, p.zlow, p.zhigh) for p in solid.prisms]))
-        background = scene.background
-        material = materials.unique(background.name)
-        permittivities[material] = background.permittivity
-        dielectric_solids.append((background.name, material, [(field, zlow, zhigh)]))
-
         prisms = list(conductors)
-        prisms += self.carve(dielectric_solids, conductor_solids, zlow, zhigh)
-        return SimulationModel(grid=solids.grid_um, field=solids.field, geometry=geometry, zlow=zlow,
-                               zhigh=zhigh, prisms=prisms, permittivities=permittivities,
-                               excitations=excitations)
+        for solid in occupied.solids:
+            if solid.solid.kind is SolidKind.DIELECTRIC:
+                dielectric = solid.solid.dielectric
+            elif solid.solid.kind is SolidKind.BACKGROUND:
+                dielectric = solid.solid.background
+            else:
+                continue
+            material = materials.unique(solid.solid.name)
+            permittivities[material] = dielectric.permittivity
+            solid_prisms = grid_prisms(solid)
+            for j, prism in enumerate(solid_prisms):
+                label = solid.solid.name if len(solid_prisms) == 1 else f'{solid.solid.name}_{j + 1}'
+                prisms.append(Prism(self.layer_names.unique(label), prism.region, prism.zlow, prism.zhigh,
+                                    material))
+        return SimulationModel(grid=occupied.grid_um, field=occupied.field, geometry=geometry,
+                               zlow=occupied.zlow, zhigh=occupied.zhigh, prisms=prisms,
+                               permittivities=permittivities, excitations=excitations)
 
-    def vertical_extent(self, solids: SceneSolids) -> Tuple[int, int]:
-        """The vertical extent of the simulation box, which ``scene_solids`` leaves open.
-
-        It is the domain's. A scene without DOMAIN_BOX or DOMAIN_MARGIN gets the field margin in Z
-        as well, but only upward from the top of the ground plane. The domain may start at the top
-        of the ground plane, so the extent is widened to contain the ground plane.
-        """
-        domain = self.scene.domain
-        ground = self.scene.ground_plane
-        origins = pex25d_scene_pb2.ResolvedDomain
-        if domain.origin in (origins.ORIGIN_DOMAIN_BOX, origins.ORIGIN_DOMAIN_MARGIN):
-            z0, z1 = domain.box.lower_left.z, domain.box.upper_right.z
-        elif domain.origin == origins.ORIGIN_UNSPECIFIED:
-            # The field is the geometry bounds grown by the margin, in whole grid units
-            bounds = domain.geometry_bounds
-            margin = bounds.lower_left.x - solids.field.left
-            z0, z1 = ground.zhigh, bounds.upper_right.z + margin
-        else:
-            raise NotImplementedError(f'Vertical extent of a domain with origin {domain.origin}')
-        zlow = min(z0, ground.zlow)
-        zhigh = max(z1, ground.zhigh)
-        if zhigh <= zlow:
-            raise ExportError('The scene domain has no height')
-        return zlow, zhigh
-
-    def conductors(self, solids: SceneSolids, field: kdb.Region,
-                   zlow: int, zhigh: int) -> Tuple[List[Prism], List[Excitation]]:
+    def conductors(self, occupied: OccupiedSceneSolids) -> Tuple[List[Prism], List[Excitation]]:
         """The ground plane prism first, then one prism per layer and excitation, with the excitations.
 
         Excitation 0 is the ground net. The other bodies are numbered in the order in which their
@@ -236,73 +215,34 @@ class _ModelBuilder:
         prisms: List[Prism] = []
         excitations: List[Excitation] = []
         number_of: Dict[ElectricalBody, int] = {}
-        regions: Dict[Tuple[str, int], kdb.Region] = {}
-        for solid in solids.solids:
+        regions: Dict[Tuple[str, int, int, int], kdb.Region] = {}
+        for occupied_solid in occupied.solids:
+            solid = occupied_solid.solid
+            solid_prisms = grid_prisms(occupied_solid)
             match solid.kind:
                 case SolidKind.GROUND_PLANE:
-                    if not solid.prisms:
+                    if not solid_prisms:
                         raise ExportError(f"The ground plane '{solid.name}' has no volume")
-                    (prism,) = solid.prisms
-                    prisms.append(Prism(self.layer_names.unique(f'{solid.name}_ground'), prism.region,
-                                        prism.zlow, prism.zhigh, PEC, 0))
                     number_of[solid.body] = 0
                     excitations.append(Excitation(0, solid.body, names[solid.body]))
+                    for prism in solid_prisms:
+                        prisms.append(Prism(self.layer_names.unique(f'{solid.name}_ground'), prism.region,
+                                            prism.zlow, prism.zhigh, PEC, 0))
                 case SolidKind.CONDUCTOR:
-                    layer = solid.conductor_region.layer
-                    for prism in solid.prisms:
-                        if not (prism.region - field).is_empty() or prism.zlow < zlow or prism.zhigh > zhigh:
-                            raise ExportError(f"Conductor '{solid.name}' on '{layer}' extends beyond "
-                                              f"the scene domain")
-                        if solid.body not in number_of:
-                            number_of[solid.body] = len(excitations)
-                            excitations.append(Excitation(len(excitations), solid.body, names[solid.body]))
-                        regions.setdefault((layer, number_of[solid.body]), kdb.Region()).insert(prism.region)
-                case SolidKind.DIELECTRIC:
-                    pass  # carved after the conductors
+                    if not solid_prisms:
+                        continue
+                    if solid.body not in number_of:
+                        number_of[solid.body] = len(excitations)
+                        excitations.append(Excitation(len(excitations), solid.body, names[solid.body]))
+                    for prism in solid_prisms:
+                        key = (solid.conductor_region.layer, number_of[solid.body], prism.zlow, prism.zhigh)
+                        regions.setdefault(key, kdb.Region()).insert(prism.region)
+                case SolidKind.DIELECTRIC | SolidKind.BACKGROUND:
+                    pass  # after the conductors
                 case _:
                     raise NotImplementedError(f'KQCircuits export of {solid.kind!r} solids is not implemented')
-        layers = {layer.name: layer for layer in self.scene.layers}
-        for (layer_name, number), region in regions.items():
-            layer = layers[layer_name]
+        for (layer, number, zlow, zhigh), region in regions.items():
             suffix = 'ground' if number == 0 else f'signal_{number}'
-            prisms.append(Prism(self.layer_names.unique(f'{layer_name}_{suffix}'), region.merged(),
-                                layer.zlow, layer.zhigh, PEC, number))
+            prisms.append(Prism(self.layer_names.unique(f'{layer}_{suffix}'), region.merged(), zlow, zhigh,
+                                PEC, number))
         return prisms, excitations
-
-    def carve(self, dielectrics: List[Tuple[str, str, List[Solid]]], conductors: List[Solid],
-              zlow: int, zhigh: int) -> List[Prism]:
-        """Apply the occupancy rule slab by slab and merge equal slabs back into prisms."""
-        levels = {zlow, zhigh}
-        for _, _, solids in dielectrics:
-            levels.update(z for _, a, b in solids for z in (a, b))
-        levels.update(z for _, a, b in conductors for z in (a, b))
-        levels = sorted(z for z in levels if zlow <= z <= zhigh)
-        slabs = list(zip(levels[:-1], levels[1:]))
-
-        def covering(solids: List[Solid], a: int, b: int) -> kdb.Region:
-            region = kdb.Region()
-            for shape, low, high in solids:
-                if low <= a and b <= high:
-                    region += shape
-            return region.merged()
-
-        occupied = [covering(conductors, a, b) for a, b in slabs]
-        prisms: List[Prism] = []
-        for name, material, solids in dielectrics:
-            pieces: List[Tuple[kdb.Region, int, int]] = []
-            for i, (a, b) in enumerate(slabs):
-                own = covering(solids, a, b)
-                if own.is_empty():
-                    continue
-                piece = own - occupied[i]
-                occupied[i] = (occupied[i] + own).merged()
-                if piece.is_empty():
-                    continue
-                if pieces and pieces[-1][2] == a and (pieces[-1][0] ^ piece).is_empty():
-                    pieces[-1] = (pieces[-1][0], pieces[-1][1], b)
-                else:
-                    pieces.append((piece, a, b))
-            for j, (region, a, b) in enumerate(pieces):
-                label = name if len(pieces) == 1 else f'{name}_{j + 1}'
-                prisms.append(Prism(self.layer_names.unique(label), region, a, b, material))
-        return prisms
