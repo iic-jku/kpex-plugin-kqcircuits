@@ -39,11 +39,6 @@ include = [
     { path = "scripts/generate_protobuf.py", format = "sdist" },
 ]
 
-# Use the reviewed core contracts until 0.14.0 is published. Distribution
-# metadata retains the version requirement above; refresh this lock for release.
-[tool.poetry.dependencies]
-kpex = { path = "../kpex", develop = true }
-
 [tool.poetry.group.dev.dependencies]
 pytest = "^9.0"
 allure-pytest = ">=2.13.5"
