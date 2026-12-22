@@ -184,18 +184,17 @@ environment with `kpex>=0.13.0` to avoid registering the same exporters twice.
 
 ## Compatibility and licence
 
-- `kpex>=0.13.0,<1`
+- `kpex>=0.16.3,<1`
 - Generated script: `KQCircuits>=4.9.20` with its source tree; see [Run the script](#run-the-script)
 - Plugin API `v1` is provisional and may change before it is declared stable
 - GPL-3.0-or-later, matching the existing KPEX plugins; see [LICENSE](https://github.com/iic-jku/kpex-plugin-kqcircuits/blob/main/LICENSE)
 
 ## Calibration runs
 
-The field-solver backend, registered as `kqcircuits` in `kpex.field_solvers.v1`,
-requires the KPEX development sources until the next KPEX release. Install KQCircuits
-`4.9.20` or later and Gmsh in the Python environment used for export, and make
-`ElmerGrid` and `ElmerSolver` available on `PATH`. `KQCIRCUITS_PYTHON` can select
-a separate Python interpreter for KQCircuits.
+The field-solver backend is registered as `kqcircuits` in `kpex.field_solvers.v1`.
+Install KQCircuits `4.9.20` or later and Gmsh in the Python environment used for
+export, and make `ElmerGrid` and `ElmerSolver` available on `PATH`.
+`KQCIRCUITS_PYTHON` can select a separate Python interpreter for KQCircuits.
 
 ```sh
 kpex calibrate solve --manifest overlap-patterns/manifest.json \
