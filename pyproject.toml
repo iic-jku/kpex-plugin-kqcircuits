@@ -48,6 +48,8 @@ grpcio-tools = ">=1.81,<1.82"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["native: runs KQCircuits, Gmsh and Elmer, only when selected with -m native"]
+addopts = ["-m", "not native"]
 filterwarnings = ["error::EncodingWarning"]
 
 [build-system]

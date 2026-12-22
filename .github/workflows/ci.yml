@@ -96,6 +96,71 @@ jobs:
       - name: Run plugin contract tests
         run: poetry run pytest --color=no -rA
 
+  # Separate from the unit tests, as it depends on the servers of Elmer and KQCircuits, too.
+  native:
+    name: Native KQCircuits and Elmer run
+    # The Elmer PPA provides packages for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KQC_ROOT_PATH: ${{ github.workspace }}/KQCircuits
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: kpex-plugin-kqcircuits
+      # The package on PyPI lacks the scripts that run Elmer.
+      - name: Checkout KQCircuits 4.9.20 source tree
+        uses: actions/checkout@v7
+        with:
+          repository: iqm-finland/KQCircuits
+          ref: b187883bd24886999e2f61eb17012cf89409148e
+          path: KQCircuits
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install Elmer and system libraries of Gmsh
+        timeout-minutes: 8
+        run: |
+          fetch_packages() {
+            sudo apt-get "$@" || { sleep 3; sudo apt-get "$@"; }
+          }
+          packages=(elmerfem-csc libgl1 libglu1-mesa libgomp1 libxcursor1 libxft2 libxinerama1 libxrender1)
+          sudo add-apt-repository --yes --no-update ppa:elmer-csc-ubuntu/elmer-csc-ppa
+          fetch_packages update
+          fetch_packages install --download-only --yes "${packages[@]}"
+          sudo apt-get install --no-download --yes "${packages[@]}"
+      - name: Install published core, plugin, KQCircuits and Gmsh
+        run: |
+          python -m venv "$RUNNER_TEMP/native"
+          "$RUNNER_TEMP/native/bin/python" -m pip install kpex==0.16.3 ./kpex-plugin-kqcircuits \
+            'kqcircuits[sim]==4.9.20' gmsh==4.15.2 pytest allure-pytest
+          "$RUNNER_TEMP/native/bin/python" -m pip check
+      - name: Run backend with memory limit and deadline
+        working-directory: kpex-plugin-kqcircuits
+        run: |
+          # The scope holds the whole process tree. The test checks its memory limit before it starts Gmsh.
+          sudo --preserve-env=KQC_ROOT_PATH,PYTHONWARNDEFAULTENCODING \
+            systemd-run --scope --unit=kqcircuits-native --uid="$(id -u)" --gid="$(id -g)" \
+            --property=MemoryMax=2G --property=MemorySwapMax=0 --property=RuntimeMaxSec=600 \
+            bash -c '
+              "$1/native/bin/python" -m pytest -m native --color=no -v --basetemp="$1/native-run"
+              status=$?
+              group=/sys/fs/cgroup$(sed -n "s/^0:://p" /proc/self/cgroup)
+              grep -H "" "$group"/memory.{max,swap.max,peak,events} | tee "$1/native-memory.log"
+              exit $status
+            ' run "$RUNNER_TEMP"
+      - name: Show how scope ended
+        if: always()
+        run: sudo journalctl --unit=kqcircuits-native.scope --no-pager
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: native-run
+          path: |
+            ${{ runner.temp }}/native-run
+            ${{ runner.temp }}/native-memory.log
+          retention-days: 7
+
   build:
     name: Build and test distributions
     needs: test

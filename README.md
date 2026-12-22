@@ -38,10 +38,11 @@ version it stops with a message that names the version it found.
 `export_elmer` copies the Elmer run scripts of `KQCircuits`, which only its source tree
 has. Install `KQCircuits` from source, as described in the
 [KQCircuits developer setup](https://iqm-finland.github.io/KQCircuits/developer/setup.html).
-Or install it from [PyPI](https://pypi.org/project/kqcircuits/) and set `KQC_ROOT_PATH`
-to a source tree of the same version:
+Or install it from [PyPI](https://pypi.org/project/kqcircuits/) with the packages that
+the run scripts import, and set `KQC_ROOT_PATH` to a source tree of the same version:
 
 ```bash
+python -m pip install 'kqcircuits[sim]==4.9.20'
 git clone --depth 1 --branch v4.9.20 https://github.com/iqm-finland/KQCircuits.git
 export KQC_ROOT_PATH=$PWD/KQCircuits
 ```
@@ -159,6 +160,7 @@ The plugin does not declare a `KQCircuits` dependency; only the generated script
 poetry run pytest
 KQCIRCUITS_PYTHON=/path/to/kqc/python poetry run pytest   # also run the generated script
 # with KQCircuits from PyPI, also set KQC_ROOT_PATH, see Run the script
+poetry run pytest -m native                              # run the field-solver backend, see below
 poetry build
 poetry run twine check --strict dist/*
 ```
@@ -172,6 +174,13 @@ version message, the arguments it passes to `export_elmer` and the replacement o
 output directory. With `KQCIRCUITS_PYTHON` set, a test runs the
 generated script with a real `KQCircuits` and compares the simulation it exports with
 the layer table.
+
+The `native` test runs the field-solver backend with `KQCircuits`, `Gmsh` and `Elmer`, from
+preparation to collection. It compares the capacitance matrix of `testdata/facing_walls.pex25d`
+with the exact solution, a uniform field between plane walls. So it checks permittivities,
+length units and the assignment of the conductors, but neither fringing fields nor the mesh
+refinement needed for them. It starts only within a `Linux` control group that limits memory to
+at most 2 GiB and allows no swap; the CI job `native` shows how to create one with `systemd-run`.
 
 `klayout_pex_plugins` is an implicit namespace. Do not add an `__init__.py` at that
 level: it would interfere with sibling plugins. Only the `kqcircuits` child package
