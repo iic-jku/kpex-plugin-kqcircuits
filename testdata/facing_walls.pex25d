@@ -1,0 +1,20 @@
+PEX25D 1.0-rc1
+UNITS LENGTH um GRID 0.001
+META technology testpdk
+META source_cell facing_walls
+
+# Every conductor spans the domain in y and z, so the field between them is uniform along x
+GROUND_PLANE subs NET GND Z_OFFSETS 0.0 2.0
+GROUND_CUTOUT subs OUTER 2.0 0.0 9.0 0.0 9.0 2.0 2.0 2.0
+METAL wall Z_OFFSETS 0.0 2.0
+# Without shapes, it only bounds the oxide
+METAL level Z_OFFSETS 0.5 0.6
+
+DIELECTRIC_BACKGROUND air PERMITTIVITY 1.0
+DIELECTRIC_SIMPLE oxide WRAPS subs PERMITTIVITY 3.9 BETWEEN subs level
+
+CONDUCTOR A neta
+CONDUCTOR B netb
+BOX CONDUCTOR A LAYER wall LL 3.0 0.0 UR 5.0 2.0
+BOX CONDUCTOR B LAYER wall LL 7.0 0.0 UR 9.0 2.0
+DOMAIN_BOX LL 0.0 0.0 0.0 UR 9.0 2.0 2.0
